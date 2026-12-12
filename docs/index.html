@@ -1147,7 +1147,13 @@
         <div class="flat-row">
           <label class="flat-row-label" for="gistIdInput">מזהה Gist</label>
           <div class="tech-input-wrap">
-            <input id="gistIdInput" class="tech-input" type="text" placeholder="הדביקי מזהה Gist" autocomplete="off" spellcheck="false" />
+            <input id="gistIdInput" class="tech-input" type="password" placeholder="הדביקי מזהה Gist" autocomplete="off" spellcheck="false" />
+            <button id="toggleGistBtn" class="eye-btn" type="button" aria-label="הצגת או הסתרת מזהה Gist">
+              <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
           </div>
         </div>
 
@@ -1940,6 +1946,10 @@
 
     toggleTokenBtn.addEventListener('click', () => {
       tokenInput.type = tokenInput.type === 'password' ? 'text' : 'password';
+    });
+
+    document.getElementById('toggleGistBtn').addEventListener('click', () => {
+      gistIdInput.type = gistIdInput.type === 'password' ? 'text' : 'password';
     });
 
     updateAppBtn.addEventListener('click', () => checkForAppUpdate(true));
