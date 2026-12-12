@@ -1,4 +1,4 @@
-const CACHE_NAME = 'course-sync-v1.0.0';
+const CACHE_NAME = 'course-sync-v1.1.0';
 const SHELL_ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (event) => {

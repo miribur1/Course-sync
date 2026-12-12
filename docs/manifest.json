@@ -1,14 +1,14 @@
 {
-  "name": "סנכרון קורסים",
-  "short_name": "סנכרון קורסים",
+  "name": "Course Sync",
+  "short_name": "Course Sync",
   "description": "סנכרון הרצאות אוטומטי ל-NotebookLM ו-MaxStudy",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "dir": "rtl",
   "lang": "he",
-  "background_color": "#E4FAF5",
-  "theme_color": "#E4FAF5",
+  "background_color": "#FFFFFF",
+  "theme_color": "#E8FAF5",
   "icons": [
     {
       "src": "./icon.svg",
