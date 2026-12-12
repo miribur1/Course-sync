@@ -1,0 +1,19 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+
+# Secrets & local config
+config/
+.env
+.env.*
+*token*.json
+*credentials*.json
+
+# macOS & Editors
+.DS_Store
+.vscode/
+
+# Logs & local test outputs
+*.log
+*.pdf
