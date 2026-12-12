@@ -1,5 +1,5 @@
 const CACHE_NAME = 'course-sync-v1.1.2';
-const SHELL_ASSETS = ['./', './index.html', './manifest.json', './icon.svg'];
+const SHELL_ASSETS = ['./', './index.html', './manifest.json', './icon-192.png'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
