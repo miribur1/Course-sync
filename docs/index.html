@@ -653,7 +653,7 @@
       cursor: default;
     }
 
-    /* Dark Navy Toggle Switch (Matching Mockup) */
+    /* Dark Navy Toggle Switch */
     .switch {
       position: relative;
       width: 48px;
@@ -1173,6 +1173,7 @@
     let popupBlocked = false;
     let pollTimer = null;
     let clockTimer = null;
+    let lastVersionCheckAt = 0;
 
     // Elements
     const mainScreen = document.getElementById('mainScreen');
@@ -1787,6 +1788,23 @@
       window.location.reload();
     }
 
+    async function silentVersionCheck() {
+      if (isDispatching || statusData?.state === 'running') return;
+      if (Date.now() - lastVersionCheckAt < 120000) return;
+      lastVersionCheckAt = Date.now();
+
+      try {
+        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const remoteVer = String(data.version || APP_VERSION).trim();
+        if (remoteVer !== APP_VERSION) {
+          showToast(`נמצאה גרסה חדשה (${remoteVer}) — מעדכנת...`);
+          setTimeout(() => performAppUpdate(), 900);
+        }
+      } catch (e) {}
+    }
+
     function openFolderModal() {
       folderUrlInput.value = '';
       folderNameInput.value = '';
@@ -1878,10 +1896,13 @@
     updateAppBtn.addEventListener('click', () => checkForAppUpdate(true));
 
     document.addEventListener('visibilitychange', () => {
-      if (!document.hidden && settings.gistId) {
-        fetchStatus();
+      if (!document.hidden) {
+        if (settings.gistId) fetchStatus();
+        silentVersionCheck();
       }
     });
+
+    setTimeout(silentVersionCheck, 2500);
 
     if ('serviceWorker' in navigator) {
       window.addEventListener('load', () => {
