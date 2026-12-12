@@ -15,6 +15,19 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
 
+  <script>
+    window._iconCandidates = ['./icon.svg', './icon-192.png', './apple-touch-icon.png', './icon-512.png', './icon.png'];
+    window._iconIdx = 0;
+    function fallbackBrandIcon(img) {
+      window._iconIdx += 1;
+      if (window._iconIdx < window._iconCandidates.length) {
+        img.src = window._iconCandidates[window._iconIdx];
+      } else {
+        img.style.display = 'none';
+      }
+    }
+  </script>
+
   <style>
     :root {
       --bg: #FFFFFF;
@@ -59,9 +72,12 @@
       position: relative;
       overflow-x: hidden;
       min-height: 100dvh;
-      padding: max(18px, env(safe-area-inset-top)) 18px max(40px, env(safe-area-inset-bottom));
+      padding: max(clamp(10px, 1.8dvh, 18px), env(safe-area-inset-top))
+               clamp(14px, 4.5vw, 20px)
+               max(clamp(10px, 2dvh, 24px), env(safe-area-inset-bottom));
       display: flex;
-      justify-content: center;
+      flex-direction: column;
+      align-items: center;
     }
 
     /* Soft Mint Decorative Waves */
@@ -76,19 +92,20 @@
 
     .bg-wave-top {
       top: 0;
-      height: 180px;
+      height: clamp(110px, 19dvh, 175px);
     }
 
     .bg-wave-bottom {
       bottom: 0;
-      height: 120px;
+      height: clamp(75px, 13dvh, 120px);
     }
 
     .app {
       position: relative;
       z-index: 1;
       width: 100%;
-      max-width: 430px;
+      max-width: 440px;
+      flex: 1;
       display: flex;
       flex-direction: column;
     }
@@ -96,7 +113,7 @@
     .screen {
       display: none;
       flex-direction: column;
-      gap: 14px;
+      gap: clamp(9px, 1.7dvh, 15px);
       flex: 1;
       animation: fadeIn 0.18s ease-out;
     }
@@ -110,49 +127,62 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
-    /* Main Header: Logo (Right) + Wordmark (Center) + Gear (Left) */
+    /* Main Header: Logo + Wordmark aligned right (matching mockup), Gear on left */
     .main-topbar {
-      display: grid;
-      grid-template-columns: 44px 1fr 44px;
+      display: flex;
       align-items: center;
-      gap: 8px;
-      padding: 4px 0 8px;
+      justify-content: space-between;
+      gap: 10px;
+      padding: clamp(2px, 0.5dvh, 6px) 0 clamp(2px, 0.7dvh, 8px);
+    }
+
+    .brand-lockup {
+      display: flex;
+      align-items: center;
+      gap: clamp(8px, 2.5vw, 13px);
+      min-width: 0;
+      flex: 1;
     }
 
     .brand-icon {
-      width: 44px;
-      height: 44px;
+      width: clamp(42px, 6.2dvh, 50px);
+      height: clamp(42px, 6.2dvh, 50px);
       border-radius: 12px;
       display: block;
       object-fit: cover;
+      flex-shrink: 0;
       box-shadow: 0 2px 8px rgba(22, 43, 78, 0.12);
     }
 
     .brand-wordmark-wrap {
       display: flex;
       align-items: center;
-      justify-content: center;
+      justify-content: flex-start;
       min-width: 0;
+      flex: 1;
+      overflow: hidden;
     }
 
+    /* Compensate for vertical transparent padding inside wordmark.png */
     .brand-wordmark {
-      height: 31px;
+      height: clamp(54px, 8.2dvh, 72px);
       max-width: 100%;
       width: auto;
       object-fit: contain;
       display: block;
+      margin: -11px 0;
     }
 
     .brand-wordmark-fallback {
       display: none;
-      height: 32px;
+      height: clamp(28px, 4.4dvh, 36px);
       width: auto;
     }
 
     .gear-btn {
-      width: 40px;
-      height: 40px;
-      justify-self: end;
+      width: clamp(38px, 5.4dvh, 42px);
+      height: clamp(38px, 5.4dvh, 42px);
+      flex-shrink: 0;
       border-radius: 13px;
       border: none;
       background: var(--mint-btn);
@@ -172,13 +202,13 @@
       transform: scale(0.95);
     }
 
-    /* Settings Header: Back arrow above title */
+    /* Settings Header */
     .settings-topbar {
       display: flex;
       flex-direction: column;
       align-items: flex-start;
       gap: 4px;
-      padding: 2px 0 6px;
+      padding: 2px 0 4px;
     }
 
     .back-btn {
@@ -202,13 +232,13 @@
 
     h1.settings-title {
       margin: 0;
-      font-size: 24px;
+      font-size: clamp(21px, 3dvh, 24px);
       font-weight: 700;
       color: var(--navy);
       letter-spacing: -0.2px;
     }
 
-    /* Course Select (Main) */
+    /* Course Select */
     .select-wrap {
       position: relative;
       display: flex;
@@ -222,9 +252,9 @@
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      padding: 13px 16px 13px 40px;
+      padding: clamp(10px, 1.55dvh, 13px) 16px clamp(10px, 1.55dvh, 13px) 40px;
       font-family: inherit;
-      font-size: 16.5px;
+      font-size: clamp(15px, 2.1dvh, 16.5px);
       font-weight: 600;
       color: var(--text);
       cursor: pointer;
@@ -259,13 +289,13 @@
     /* Sync Button */
     .sync-btn {
       width: 100%;
-      padding: 13.5px 18px;
+      padding: clamp(10px, 1.65dvh, 14px) 18px;
       border-radius: var(--radius-md);
       border: 1.5px solid var(--navy);
       background: var(--surface);
       color: var(--navy);
       font-family: inherit;
-      font-size: 18px;
+      font-size: clamp(16.5px, 2.3dvh, 18px);
       font-weight: 700;
       cursor: pointer;
       transition: background 0.15s, transform 0.1s, color 0.15s;
@@ -288,13 +318,13 @@
 
     .navy-btn {
       width: 100%;
-      padding: 14px 18px;
+      padding: clamp(11px, 1.7dvh, 14px) 18px;
       border-radius: var(--radius-md);
       border: none;
       background: var(--navy);
       color: #FFFFFF;
       font-family: inherit;
-      font-size: 17px;
+      font-size: clamp(15.5px, 2.15dvh, 17px);
       font-weight: 700;
       cursor: pointer;
       display: inline-flex;
@@ -328,7 +358,7 @@
     /* Status Area */
     .status-container {
       border-radius: var(--radius-lg);
-      padding: 18px 16px;
+      padding: clamp(13px, 2.1dvh, 18px) 16px;
       transition: background 0.2s;
     }
 
@@ -339,7 +369,7 @@
 
     .status-container.is-clean {
       background: transparent;
-      padding: 20px 4px 14px;
+      padding: clamp(12px, 2.4dvh, 22px) 4px clamp(8px, 1.4dvh, 14px);
     }
 
     .status-container.is-error {
@@ -352,14 +382,14 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      margin-bottom: 12px;
+      margin-bottom: clamp(8px, 1.3dvh, 12px);
     }
 
     .status-live-title {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      font-size: 18.5px;
+      font-size: clamp(17px, 2.3dvh, 18.5px);
       font-weight: 700;
       color: var(--navy);
     }
@@ -381,7 +411,7 @@
     }
 
     .timer-badge {
-      font-size: 16.5px;
+      font-size: clamp(15px, 2dvh, 16.5px);
       font-weight: 500;
       color: var(--text-muted);
       font-variant-numeric: tabular-nums;
@@ -389,26 +419,26 @@
     }
 
     .status-detail {
-      font-size: 16px;
+      font-size: clamp(14.5px, 2dvh, 16px);
       font-weight: 700;
-      line-height: 1.45;
+      line-height: 1.4;
       color: var(--navy);
       word-break: break-word;
     }
 
     .status-detail-muted {
-      font-size: 14.5px;
+      font-size: clamp(13px, 1.8dvh, 14.5px);
       color: var(--text-muted);
-      margin-top: 3px;
+      margin-top: 2px;
       word-break: break-word;
     }
 
-    /* Inline Progress Row (Track on right, % on left) */
+    /* Inline Progress Row */
     .progress-inline-row {
       display: flex;
       align-items: center;
       gap: 12px;
-      margin-top: 18px;
+      margin-top: clamp(12px, 2dvh, 18px);
     }
 
     .progress-track {
@@ -429,7 +459,7 @@
 
     .progress-pct {
       direction: ltr;
-      font-size: 15.5px;
+      font-size: clamp(14.5px, 1.95dvh, 15.5px);
       font-weight: 700;
       color: var(--navy);
       min-width: 38px;
@@ -441,26 +471,26 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
-      margin-top: 10px;
-      font-size: 13.5px;
+      margin-top: clamp(7px, 1.2dvh, 10px);
+      font-size: clamp(12.5px, 1.7dvh, 13.5px);
       color: var(--text-muted);
     }
 
-    /* Centered States (Success / Error / Setup / Idle) */
+    /* Centered States */
     .centered-state {
       text-align: center;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
+      gap: clamp(7px, 1.2dvh, 10px);
     }
 
     .state-headline {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 9px;
-      font-size: 19px;
+      gap: 8px;
+      font-size: clamp(17px, 2.35dvh, 19px);
       font-weight: 700;
       color: var(--navy);
     }
@@ -470,15 +500,15 @@
     }
 
     .state-sub {
-      font-size: 15px;
+      font-size: clamp(14px, 1.85dvh, 15px);
       color: var(--text-muted);
       margin: 0;
     }
 
     .popup-hint {
-      font-size: 13.5px;
+      font-size: clamp(12.5px, 1.65dvh, 13.5px);
       color: var(--text-muted);
-      margin: 2px 0 0;
+      margin: 0;
     }
 
     .error-box {
@@ -487,10 +517,12 @@
       background: var(--error-soft);
       border: 1px solid #F6D2D2;
       border-radius: var(--radius-sm);
-      padding: 12px 14px;
-      font-size: 14px;
-      line-height: 1.5;
+      padding: clamp(9px, 1.4dvh, 12px) 13px;
+      font-size: clamp(13px, 1.75dvh, 14px);
+      line-height: 1.45;
       color: #7A2323;
+      max-height: 16dvh;
+      overflow-y: auto;
     }
 
     .tech-details {
@@ -516,14 +548,18 @@
       white-space: pre-wrap;
       word-break: break-word;
       font-size: 11.5px;
-      max-height: 160px;
+      max-height: 140px;
       overflow: auto;
       color: #2B3B52;
     }
 
-    /* Clean Hairline Drive Links Section */
+    /* Drive Quick Links anchored cleanly at bottom */
     .links-list {
-      margin-top: 6px;
+      margin-top: auto;
+      padding-top: clamp(4px, 1dvh, 10px);
+    }
+
+    .links-list-inner {
       border-top: 1px solid var(--divider);
     }
 
@@ -532,10 +568,10 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 16px 2px;
+      padding: clamp(11px, 1.8dvh, 16px) 2px;
       text-decoration: none;
       color: var(--navy);
-      font-size: 15.5px;
+      font-size: clamp(14.5px, 1.95dvh, 15.5px);
       font-weight: 500;
       border-bottom: 1px solid var(--divider);
       transition: opacity 0.12s;
@@ -573,11 +609,11 @@
       font-size: 14px;
       font-weight: 700;
       color: var(--text-muted);
-      margin: 14px 0 6px;
+      margin: 12px 0 4px;
     }
 
     .section-heading.first {
-      margin-top: 4px;
+      margin-top: 2px;
     }
 
     .flat-row {
@@ -585,8 +621,8 @@
       align-items: center;
       justify-content: space-between;
       gap: 12px;
-      padding: 12px 0;
-      min-height: 48px;
+      padding: 11px 0;
+      min-height: 46px;
       border-bottom: 1px solid var(--divider);
     }
 
@@ -750,7 +786,7 @@
       display: flex;
       align-items: center;
       gap: 11px;
-      padding: 12px 0;
+      padding: 11px 0;
       border-bottom: 1px solid var(--divider);
     }
 
@@ -775,7 +811,7 @@
       width: 100%;
       border: none;
       background: transparent;
-      padding: 14px 0 8px;
+      padding: 12px 0 6px;
       font-family: inherit;
       text-align: right;
       cursor: pointer;
@@ -823,7 +859,7 @@
     .helper-note {
       font-size: 12px;
       color: var(--text-muted);
-      margin-top: 8px;
+      margin-top: 6px;
       line-height: 1.45;
     }
 
@@ -947,31 +983,39 @@
     <!-- MAIN SCREEN -->
     <section id="mainScreen" class="screen active" aria-label="מסך ראשי">
       <header class="main-topbar">
-        <img class="brand-icon" src="./icon.svg" alt="Course Sync" />
-        <div class="brand-wordmark-wrap">
+        <div class="brand-lockup">
           <img
-            id="wordmarkImg"
-            class="brand-wordmark"
-            src="./wordmark.png"
+            id="brandIcon"
+            class="brand-icon"
+            src="./icon.svg"
             alt="Course Sync"
-            onerror="this.style.display='none'; document.getElementById('wordmarkFallback').style.display='block';"
+            onerror="fallbackBrandIcon(this)"
           />
-          <svg id="wordmarkFallback" class="brand-wordmark-fallback" viewBox="0 0 215 44" aria-label="Course Sync">
-            <defs>
-              <linearGradient id="csGrad" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#0E7C83" />
-                <stop offset="55%" stop-color="#135A7A" />
-                <stop offset="100%" stop-color="#162B4E" />
-              </linearGradient>
-              <linearGradient id="csLine" x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stop-color="#A6EFE6" />
-                <stop offset="50%" stop-color="#58D2C6" />
-                <stop offset="100%" stop-color="#8DE6DD" />
-              </linearGradient>
-            </defs>
-            <text x="107" y="30" text-anchor="middle" font-family="Heebo, system-ui, sans-serif" font-weight="800" font-size="30" letter-spacing="-0.8" fill="url(#csGrad)">Course Sync</text>
-            <path d="M18,37 Q107,43 196,35" fill="none" stroke="url(#csLine)" stroke-width="2.4" stroke-linecap="round" />
-          </svg>
+          <div class="brand-wordmark-wrap">
+            <img
+              id="wordmarkImg"
+              class="brand-wordmark"
+              src="./wordmark.png"
+              alt="Course Sync"
+              onerror="this.style.display='none'; document.getElementById('wordmarkFallback').style.display='block';"
+            />
+            <svg id="wordmarkFallback" class="brand-wordmark-fallback" viewBox="0 0 215 44" aria-label="Course Sync">
+              <defs>
+                <linearGradient id="csGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#0E7C83" />
+                  <stop offset="55%" stop-color="#135A7A" />
+                  <stop offset="100%" stop-color="#162B4E" />
+                </linearGradient>
+                <linearGradient id="csLine" x1="0%" y1="0%" x2="100%" y2="0%">
+                  <stop offset="0%" stop-color="#A6EFE6" />
+                  <stop offset="50%" stop-color="#58D2C6" />
+                  <stop offset="100%" stop-color="#8DE6DD" />
+                </linearGradient>
+              </defs>
+              <text x="107" y="30" text-anchor="middle" font-family="Heebo, system-ui, sans-serif" font-weight="800" font-size="30" letter-spacing="-0.8" fill="url(#csGrad)">Course Sync</text>
+              <path d="M18,37 Q107,43 196,35" fill="none" stroke="url(#csLine)" stroke-width="2.4" stroke-linecap="round" />
+            </svg>
+          </div>
         </div>
         <button id="openSettingsBtn" class="gear-btn" type="button" aria-label="הגדרות">
           <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
@@ -997,32 +1041,34 @@
 
       <!-- Clean Hairline Drive Quick Links -->
       <div class="links-list">
-        <a id="rootFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
-          <span class="link-row-right">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+        <div class="links-list-inner">
+          <a id="rootFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
+            <span class="link-row-right">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+              <span>תיקיית הקורס ב-Google Drive</span>
+            </span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
             </svg>
-            <span>תיקיית הקורס ב-Google Drive</span>
-          </span>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-            <polyline points="15 3 21 3 21 9"></polyline>
-            <line x1="10" y1="14" x2="21" y2="3"></line>
-          </svg>
-        </a>
-        <a id="outputFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
-          <span class="link-row-right">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+          </a>
+          <a id="outputFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
+            <span class="link-row-right">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+              </svg>
+              <span>מוכן ל-_NotebookLM</span>
+            </span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <line x1="10" y1="14" x2="21" y2="3"></line>
             </svg>
-            <span>מוכן ל-_NotebookLM</span>
-          </span>
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
-            <polyline points="15 3 21 3 21 9"></polyline>
-            <line x1="10" y1="14" x2="21" y2="3"></line>
-          </svg>
-        </a>
+          </a>
+        </div>
       </div>
     </section>
 
@@ -1071,7 +1117,7 @@
           </button>
         </div>
 
-        <label class="flat-row" for="autoOpenToggle" style="cursor: pointer; padding: 14px 0;">
+        <label class="flat-row" for="autoOpenToggle" style="cursor: pointer; padding: 13px 0;">
           <span class="flat-row-label" style="white-space: normal; line-height: 1.4;">פתחי אוטומטית את תיקיית הקורס בסיום סנכרון</span>
           <span class="switch">
             <input id="autoOpenToggle" type="checkbox" />
@@ -1337,6 +1383,9 @@
     function formatFriendlyError(rawMsg) {
       if (!rawMsg) return 'אירעה שגיאה בלתי צפויה במהלך הסנכרון.';
       const str = String(rawMsg);
+      if (str.includes('503') || str.includes('UNAVAILABLE') || str.includes('high demand')) {
+        return 'השרת של Gemini עמוס זמנית (שגיאה 503). זו תקלה רגעית — נסי שוב בעוד כמה דקות.';
+      }
       if (str.includes('429') || str.includes('RESOURCE_EXHAUSTED')) {
         const retryMatch = str.match(/retry in\s+([0-9hms.]+)/i);
         let extra = '';
@@ -1352,7 +1401,7 @@
       if (str.includes('invalid_grant') || str.includes('Token has been expired')) {
         return 'פג תוקף החיבור ל-Google Drive. יש לרענן את ה-Token.';
       }
-      return str.length > 180 ? str.slice(0, 180) + '...' : str;
+      return str.length > 160 ? str.slice(0, 160) + '...' : str;
     }
 
     function formatElapsed(startIsoOrMs) {
@@ -1530,7 +1579,7 @@
             target: '_blank',
             rel: 'noopener noreferrer',
             text: 'פתחי את תיקיית הקורס',
-            style: 'margin-top: 8px;'
+            style: 'margin-top: 6px;'
           }));
         }
         if (popupBlocked) {
@@ -1547,8 +1596,8 @@
       if (statusData?.state === 'error') {
         statusCard.className = 'status-container is-error';
         const errSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        errSvg.setAttribute('width', '22');
-        errSvg.setAttribute('height', '22');
+        errSvg.setAttribute('width', '21');
+        errSvg.setAttribute('height', '21');
         errSvg.setAttribute('viewBox', '0 0 24 24');
         errSvg.setAttribute('fill', 'none');
         errSvg.setAttribute('stroke', '#D64B4B');
