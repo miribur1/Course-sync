@@ -1,0 +1,1737 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>סנכרון קורסים</title>
+  <meta name="theme-color" content="#E4FAF5" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="סנכרון קורסים" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <style>
+    :root {
+      --bg: #E4FAF5;
+      --bg-accent: #D7F6EE;
+      --surface: #FFFFFF;
+      --surface-soft: #F5FDFB;
+      --border: #CBEBE3;
+      --border-strong: #152B52;
+      --navy: #152B52;
+      --navy-hover: #0E1F3D;
+      --text: #14274A;
+      --text-muted: #58708C;
+      --disabled-bg: #D5F0EC;
+      --disabled-text: #627F9A;
+      --green: #46B94E;
+      --green-soft: #E9F8EB;
+      --error: #D64B4B;
+      --error-soft: #FDF0F0;
+      --track: #E2EFEF;
+      --radius-lg: 18px;
+      --radius-md: 14px;
+      --radius-sm: 10px;
+      --shadow: 0 2px 12px rgba(21, 43, 82, 0.045);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 100%;
+      font-family: 'Heebo', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      background: linear-gradient(180deg, var(--bg) 0%, #ECFCF9 100%);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    body {
+      padding: max(18px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+      display: flex;
+      justify-content: center;
+    }
+
+    .app {
+      width: 100%;
+      max-width: 440px;
+    }
+
+    .screen {
+      display: none;
+      flex-direction: column;
+      gap: 14px;
+      animation: fadeIn 0.18s ease-out;
+    }
+
+    .screen.active {
+      display: flex;
+    }
+
+    @keyframes fadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Header */
+    .topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px 6px;
+    }
+
+    .topbar-title-group {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 700;
+      color: var(--navy);
+      letter-spacing: -0.3px;
+    }
+
+    .icon-btn {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--navy);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .icon-btn:active {
+      transform: scale(0.96);
+    }
+
+    .back-btn {
+      background: transparent;
+      border: none;
+      box-shadow: none;
+      width: 38px;
+      height: 38px;
+      padding: 0;
+      color: var(--navy);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      border-radius: 10px;
+    }
+
+    .back-btn:hover {
+      background: rgba(21, 43, 82, 0.06);
+    }
+
+    /* Cards & Controls */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow);
+      overflow: hidden;
+    }
+
+    .card-padded {
+      padding: 18px 18px;
+    }
+
+    .select-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+
+    .select-wrap select {
+      width: 100%;
+      appearance: none;
+      -webkit-appearance: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 13px 16px 13px 40px;
+      font-family: inherit;
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--text);
+      box-shadow: var(--shadow);
+      cursor: pointer;
+      outline: none;
+    }
+
+    .select-wrap select:focus {
+      border-color: var(--navy);
+    }
+
+    .select-chevron {
+      position: absolute;
+      left: 14px;
+      pointer-events: none;
+      color: var(--navy);
+      display: flex;
+    }
+
+    /* Primary Sync Button */
+    .sync-btn {
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: var(--radius-md);
+      border: 1.5px solid var(--border-strong);
+      background: var(--surface);
+      color: var(--navy);
+      font-family: inherit;
+      font-size: 18px;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow: var(--shadow);
+      transition: background 0.15s, transform 0.1s, opacity 0.15s;
+    }
+
+    .sync-btn:hover:not(:disabled) {
+      background: var(--surface-soft);
+    }
+
+    .sync-btn:active:not(:disabled) {
+      transform: scale(0.99);
+    }
+
+    .sync-btn:disabled {
+      background: var(--disabled-bg);
+      border-color: transparent;
+      color: var(--disabled-text);
+      box-shadow: none;
+      cursor: default;
+    }
+
+    .navy-btn {
+      width: 100%;
+      padding: 14px 18px;
+      border-radius: var(--radius-md);
+      border: none;
+      background: var(--navy);
+      color: #FFFFFF;
+      font-family: inherit;
+      font-size: 17px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+      transition: background 0.15s, transform 0.1s;
+    }
+
+    .navy-btn:hover {
+      background: var(--navy-hover);
+    }
+
+    .navy-btn:active {
+      transform: scale(0.99);
+    }
+
+    .outline-btn {
+      padding: 8px 14px;
+      border-radius: var(--radius-sm);
+      border: 1px solid var(--navy);
+      background: var(--surface);
+      color: var(--navy);
+      font-family: inherit;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+
+    .outline-btn:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    /* Status Card States */
+    .status-header-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+
+    .status-live-title {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .live-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--green);
+      box-shadow: 0 0 0 0 rgba(70, 185, 78, 0.55);
+      animation: pulse 1.6s infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(70, 185, 78, 0.55); }
+      70% { box-shadow: 0 0 0 8px rgba(70, 185, 78, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(70, 185, 78, 0); }
+    }
+
+    .timer-badge {
+      font-size: 17px;
+      font-weight: 500;
+      color: var(--navy);
+      font-variant-numeric: tabular-nums;
+      direction: ltr;
+    }
+
+    .status-detail {
+      font-size: 15px;
+      line-height: 1.5;
+      color: var(--text);
+      word-break: break-word;
+    }
+
+    .status-detail-muted {
+      font-size: 14px;
+      color: var(--text-muted);
+      margin-top: 2px;
+      word-break: break-word;
+    }
+
+    .progress-block {
+      margin-top: 18px;
+    }
+
+    .progress-pct {
+      text-align: left;
+      direction: ltr;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--navy);
+      margin-bottom: 6px;
+    }
+
+    .progress-track {
+      width: 100%;
+      height: 10px;
+      background: var(--track);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      background: var(--navy);
+      border-radius: 999px;
+      transition: width 0.4s ease;
+    }
+
+    .progress-lectures {
+      margin-top: 8px;
+      font-size: 14px;
+      color: var(--text-muted);
+    }
+
+    .card-divider {
+      height: 1px;
+      background: #E5F4F0;
+      margin: 14px -18px 12px;
+    }
+
+    .updated-at {
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    /* Centered States (Success / Error / Setup / Idle) */
+    .centered-state {
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      padding: 6px 0 2px;
+    }
+
+    .state-headline {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 19px;
+      font-weight: 700;
+      color: var(--navy);
+    }
+
+    .state-headline.is-error {
+      color: var(--error);
+    }
+
+    .state-sub {
+      font-size: 15px;
+      color: var(--text);
+      margin: 0;
+    }
+
+    .popup-hint {
+      font-size: 13.5px;
+      color: var(--text-muted);
+      margin: 2px 0 0;
+    }
+
+    .error-box {
+      width: 100%;
+      text-align: right;
+      background: var(--error-soft);
+      border: 1px solid #F6D2D2;
+      border-radius: var(--radius-sm);
+      padding: 12px 14px;
+      font-size: 14px;
+      line-height: 1.5;
+      color: #7A2323;
+    }
+
+    .tech-details {
+      width: 100%;
+      text-align: right;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+
+    .tech-details summary {
+      cursor: pointer;
+      user-select: none;
+      font-weight: 500;
+    }
+
+    .tech-details pre {
+      margin: 8px 0 0;
+      padding: 10px;
+      background: #F4F7FA;
+      border-radius: 8px;
+      direction: ltr;
+      text-align: left;
+      white-space: pre-wrap;
+      word-break: break-word;
+      font-size: 11.5px;
+      max-height: 160px;
+      overflow: auto;
+      color: #2B3B52;
+    }
+
+    /* Drive Links Card */
+    .link-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 15px 16px;
+      text-decoration: none;
+      color: var(--text);
+      font-size: 15.5px;
+      font-weight: 500;
+      transition: background 0.12s;
+    }
+
+    .link-row + .link-row {
+      border-top: 1px solid #E5F4F0;
+    }
+
+    .link-row:hover {
+      background: var(--surface-soft);
+    }
+
+    .link-row.disabled {
+      opacity: 0.45;
+      pointer-events: none;
+    }
+
+    .link-row-right {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .link-row-right span {
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    /* Settings Screen */
+    .section-label {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--navy);
+      margin: 6px 2px 2px;
+    }
+
+    .sub-label {
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--text);
+      margin: 4px 2px 2px;
+    }
+
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 16px;
+      min-height: 52px;
+    }
+
+    .setting-row + .setting-row {
+      border-top: 1px solid #E5F4F0;
+    }
+
+    .setting-row-label {
+      font-size: 15px;
+      font-weight: 500;
+      color: var(--text);
+      white-space: nowrap;
+    }
+
+    .text-action-btn {
+      border: none;
+      background: transparent;
+      color: var(--text-muted);
+      font-family: inherit;
+      font-size: 14.5px;
+      font-weight: 500;
+      cursor: pointer;
+      padding: 4px 6px;
+      border-radius: 8px;
+    }
+
+    .text-action-btn:hover {
+      background: #EDF9F6;
+      color: var(--navy);
+    }
+
+    .saved-course-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .saved-course-bar .select-wrap {
+      flex: 1;
+    }
+
+    .delete-course-btn {
+      width: 46px;
+      height: 48px;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text-muted);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      flex-shrink: 0;
+      box-shadow: var(--shadow);
+    }
+
+    .delete-course-btn:hover {
+      color: var(--error);
+      border-color: #F0C4C4;
+    }
+
+    /* Toggle Switch */
+    .switch {
+      position: relative;
+      width: 50px;
+      height: 30px;
+      flex-shrink: 0;
+    }
+
+    .switch input {
+      opacity: 0;
+      width: 0;
+      height: 0;
+    }
+
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #C6DCD8;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+
+    .slider::before {
+      content: "";
+      position: absolute;
+      width: 24px;
+      height: 24px;
+      right: 3px;
+      top: 3px;
+      background: #FFFFFF;
+      border-radius: 50%;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+      transition: transform 0.2s;
+    }
+
+    .switch input:checked + .slider {
+      background: var(--green);
+    }
+
+    .switch input:checked + .slider::before {
+      transform: translateX(-20px);
+    }
+
+    /* Technical Inputs */
+    .tech-input-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex: 1;
+      min-width: 0;
+      justify-content: flex-end;
+    }
+
+    .tech-input {
+      width: 100%;
+      border: none;
+      background: transparent;
+      font-family: inherit;
+      font-size: 14.5px;
+      color: var(--text);
+      direction: ltr;
+      text-align: left;
+      outline: none;
+      padding: 4px 2px;
+      min-width: 0;
+    }
+
+    .tech-input::placeholder {
+      color: #9BB1C2;
+    }
+
+    .eye-btn {
+      border: none;
+      background: transparent;
+      color: var(--navy);
+      cursor: pointer;
+      padding: 4px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .helper-note {
+      font-size: 12.5px;
+      color: var(--text-muted);
+      margin: -4px 4px 2px;
+      line-height: 1.45;
+    }
+
+    /* Version Card */
+    .version-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+
+    .version-num {
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--text);
+      direction: ltr;
+    }
+
+    .version-status {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      font-size: 14px;
+      color: var(--text-muted);
+      padding-top: 4px;
+    }
+
+    .spinner {
+      width: 18px;
+      height: 18px;
+      border: 2.5px solid #CFE3E6;
+      border-top-color: var(--navy);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+      flex-shrink: 0;
+    }
+
+    @keyframes spin {
+      to { transform: rotate(360deg); }
+    }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 31, 61, 0.38);
+      backdrop-filter: blur(3px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 18px;
+      z-index: 100;
+    }
+
+    .modal-backdrop.open {
+      display: flex;
+    }
+
+    .modal {
+      width: 100%;
+      max-width: 400px;
+      background: var(--surface);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: 0 12px 32px rgba(15, 31, 61, 0.2);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .modal h2 {
+      margin: 0;
+      font-size: 19px;
+      color: var(--navy);
+    }
+
+    .field-label {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 4px;
+      display: block;
+    }
+
+    .modal-input {
+      width: 100%;
+      padding: 11px 12px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      font-family: inherit;
+      font-size: 15px;
+      color: var(--text);
+      outline: none;
+    }
+
+    .modal-input:focus {
+      border-color: var(--navy);
+    }
+
+    .modal-input.ltr {
+      direction: ltr;
+      text-align: left;
+    }
+
+    .modal-error {
+      color: var(--error);
+      font-size: 13px;
+      min-height: 18px;
+    }
+
+    .modal-actions {
+      display: flex;
+      gap: 10px;
+      margin-top: 4px;
+    }
+
+    .modal-actions button {
+      flex: 1;
+    }
+
+    /* Toast */
+    .toast {
+      position: fixed;
+      bottom: max(20px, env(safe-area-inset-bottom));
+      left: 50%;
+      transform: translateX(-50%) translateY(20px);
+      background: var(--navy);
+      color: #FFFFFF;
+      padding: 10px 18px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s, transform 0.2s;
+      z-index: 200;
+      max-width: 90vw;
+      text-align: center;
+    }
+
+    .toast.show {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    .hidden {
+      display: none !important;
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <!-- MAIN SCREEN -->
+    <section id="mainScreen" class="screen active" aria-label="מסך ראשי">
+      <header class="topbar">
+        <h1>סנכרון קורסים</h1>
+        <button id="openSettingsBtn" class="icon-btn" type="button" aria-label="הגדרות">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.08a1.65 1.65 0 0 0 .92-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.08a1.65 1.65 0 0 0 1.51.92H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+        </button>
+      </header>
+
+      <div class="select-wrap">
+        <select id="courseSelect" aria-label="בחירת קורס"></select>
+        <span class="select-chevron" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+        </span>
+      </div>
+
+      <button id="syncBtn" class="sync-btn" type="button">סנכרני עכשיו</button>
+
+      <!-- Dynamic Status Card -->
+      <div id="statusCard" class="card card-padded"></div>
+
+      <!-- Drive Quick Links Card -->
+      <div class="card">
+        <a id="rootFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
+          <span class="link-row-right">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span>תיקיית הקורס ב-Google Drive</span>
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+        </a>
+        <a id="outputFolderLink" class="link-row disabled" href="#" target="_blank" rel="noopener noreferrer">
+          <span class="link-row-right">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span>מוכן ל-_NotebookLM</span>
+          </span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path>
+            <polyline points="15 3 21 3 21 9"></polyline>
+            <line x1="10" y1="14" x2="21" y2="3"></line>
+          </svg>
+        </a>
+      </div>
+    </section>
+
+    <!-- SETTINGS SCREEN -->
+    <section id="settingsScreen" class="screen" aria-label="הגדרות">
+      <header class="topbar">
+        <div class="topbar-title-group">
+          <button id="backBtn" class="back-btn" type="button" aria-label="חזרה">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="5" y1="12" x2="19" y2="12"></line>
+              <polyline points="12 5 19 12 12 19"></polyline>
+            </svg>
+          </button>
+          <h1>הגדרות</h1>
+        </div>
+      </header>
+
+      <div class="section-label">תיקייה ראשית ב-Google Drive</div>
+      <div class="card">
+        <div class="setting-row">
+          <span id="activeCourseLabel" class="setting-row-label">טרם נבחר קורס</span>
+          <button id="changeFolderBtn" class="text-action-btn" type="button">החלפת תיקייה</button>
+        </div>
+      </div>
+
+      <div class="sub-label">קורסים שמורים</div>
+      <div class="saved-course-bar">
+        <div class="select-wrap">
+          <select id="savedCoursesSelect" aria-label="קורסים שמורים"></select>
+          <span class="select-chevron" aria-hidden="true">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </span>
+        </div>
+        <button id="deleteCourseBtn" class="delete-course-btn" type="button" title="מחיקת קורס שמור" aria-label="מחיקת קורס שמור">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+            <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
+          </svg>
+        </button>
+      </div>
+
+      <div class="card">
+        <label class="setting-row" for="autoOpenToggle" style="cursor: pointer;">
+          <span class="setting-row-label" style="white-space: normal; line-height: 1.4;">פתחי אוטומטית את תיקיית הקורס בסיום סנכרון</span>
+          <span class="switch">
+            <input id="autoOpenToggle" type="checkbox" />
+            <span class="slider"></span>
+          </span>
+        </label>
+      </div>
+
+      <div class="section-label">הגדרות טכניות</div>
+      <div class="card">
+        <div class="setting-row">
+          <label class="setting-row-label" for="repoInput">ריפוזיטורי ב-GitHub</label>
+          <div class="tech-input-wrap">
+            <input id="repoInput" class="tech-input" type="text" placeholder="miribur1/Course-sync" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <div class="setting-row">
+          <label class="setting-row-label" for="tokenInput">Token</label>
+          <div class="tech-input-wrap">
+            <input id="tokenInput" class="tech-input" type="password" placeholder="ghp_..." autocomplete="off" spellcheck="false" />
+            <button id="toggleTokenBtn" class="eye-btn" type="button" aria-label="הצגת או הסתרת טוקן">
+              <svg id="eyeIcon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+            </button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label class="setting-row-label" for="gistIdInput">מזהה Gist</label>
+          <div class="tech-input-wrap">
+            <input id="gistIdInput" class="tech-input" type="text" placeholder="הדביקי מזהה Gist" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+      </div>
+      <div class="helper-note">ההגדרות נשמרות בדפדפן המקומי בלבד ואינן נשלחות לשום שרת צד שלישי.</div>
+
+      <div class="section-label">גרסת האפליקציה</div>
+      <div class="card card-padded">
+        <div class="version-top">
+          <span id="appVersionLabel" class="version-num">1.0.0</span>
+          <button id="updateAppBtn" class="outline-btn" type="button">עדכון גרסה</button>
+        </div>
+        <div id="versionStatus" class="version-status"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ADD / CHANGE FOLDER MODAL -->
+  <div id="folderModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="folderModalTitle">
+    <div class="modal">
+      <h2 id="folderModalTitle">החלפת תיקיית קורס</h2>
+      <div>
+        <label class="field-label" for="folderUrlInput">קישור או מזהה תיקייה ב-Google Drive</label>
+        <input id="folderUrlInput" class="modal-input ltr" type="text" placeholder="https://drive.google.com/drive/folders/..." autocomplete="off" />
+      </div>
+      <div>
+        <label class="field-label" for="folderNameInput">שם הקורס (אופציונלי)</label>
+        <input id="folderNameInput" class="modal-input" type="text" placeholder="למשל: פילוסופיה" />
+      </div>
+      <div id="folderModalError" class="modal-error"></div>
+      <div class="modal-actions">
+        <button id="saveFolderBtn" class="navy-btn" type="button">שמירה</button>
+        <button id="cancelFolderBtn" class="outline-btn" type="button">ביטול</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    const APP_VERSION = '1.0.0';
+    const WORKFLOW_FILE = 'sync.yml';
+    const DEFAULT_REPO = 'miribur1/Course-sync';
+    const STORAGE_KEY = 'course_sync_settings_v1';
+
+    // State
+    let settings = loadSettings();
+    let statusData = null;
+    let isDispatching = false;
+    let dispatchStartedAt = null;
+    let preDispatchUpdatedAt = null;
+    let triggeredInSession = false;
+    let lastAutoOpenedUpdatedAt = null;
+    let popupBlocked = false;
+    let pollTimer = null;
+    let clockTimer = null;
+    let availableUpdateVersion = null;
+
+    // Elements
+    const mainScreen = document.getElementById('mainScreen');
+    const settingsScreen = document.getElementById('settingsScreen');
+    const openSettingsBtn = document.getElementById('openSettingsBtn');
+    const backBtn = document.getElementById('backBtn');
+    const courseSelect = document.getElementById('courseSelect');
+    const syncBtn = document.getElementById('syncBtn');
+    const statusCard = document.getElementById('statusCard');
+    const rootFolderLink = document.getElementById('rootFolderLink');
+    const outputFolderLink = document.getElementById('outputFolderLink');
+
+    const activeCourseLabel = document.getElementById('activeCourseLabel');
+    const changeFolderBtn = document.getElementById('changeFolderBtn');
+    const savedCoursesSelect = document.getElementById('savedCoursesSelect');
+    const deleteCourseBtn = document.getElementById('deleteCourseBtn');
+    const autoOpenToggle = document.getElementById('autoOpenToggle');
+    const repoInput = document.getElementById('repoInput');
+    const tokenInput = document.getElementById('tokenInput');
+    const toggleTokenBtn = document.getElementById('toggleTokenBtn');
+    const gistIdInput = document.getElementById('gistIdInput');
+    const appVersionLabel = document.getElementById('appVersionLabel');
+    const updateAppBtn = document.getElementById('updateAppBtn');
+    const versionStatus = document.getElementById('versionStatus');
+
+    const folderModal = document.getElementById('folderModal');
+    const folderUrlInput = document.getElementById('folderUrlInput');
+    const folderNameInput = document.getElementById('folderNameInput');
+    const folderModalError = document.getElementById('folderModalError');
+    const saveFolderBtn = document.getElementById('saveFolderBtn');
+    const cancelFolderBtn = document.getElementById('cancelFolderBtn');
+    const toastEl = document.getElementById('toast');
+
+    // Storage helpers
+    function loadSettings() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          return {
+            repo: parsed.repo || DEFAULT_REPO,
+            token: parsed.token || '',
+            gistId: parsed.gistId || '',
+            autoOpen: typeof parsed.autoOpen === 'boolean' ? parsed.autoOpen : true,
+            courses: Array.isArray(parsed.courses) ? parsed.courses : [],
+            activeCourseId: parsed.activeCourseId || ''
+          };
+        }
+      } catch (e) {}
+      return {
+        repo: DEFAULT_REPO,
+        token: '',
+        gistId: '',
+        autoOpen: true,
+        courses: [],
+        activeCourseId: ''
+      };
+    }
+
+    function saveSettings() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+    }
+
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => toastEl.classList.remove('show'), 2800);
+    }
+
+    function isSafeDriveUrl(url) {
+      return typeof url === 'string' && /^https:\/\/drive\.google\.com\//i.test(url);
+    }
+
+    function extractDriveFolderId(input) {
+      const trimmed = (input || '').trim();
+      if (!trimmed) return null;
+      const folderMatch = trimmed.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+      if (folderMatch) return folderMatch[1];
+      const idParamMatch = trimmed.match(/[?&]id=([a-zA-Z0-9_-]{10,})/);
+      if (idParamMatch) return idParamMatch[1];
+      if (/^[a-zA-Z0-9_-]{15,}$/.test(trimmed)) return trimmed;
+      return null;
+    }
+
+    function getActiveCourse() {
+      if (!settings.courses.length) return null;
+      return settings.courses.find(c => c.folderId === settings.activeCourseId) || settings.courses[0];
+    }
+
+    function upsertCourse(folderId, name, folderUrl) {
+      if (!folderId) return;
+      const url = isSafeDriveUrl(folderUrl)
+        ? folderUrl
+        : `https://drive.google.com/drive/folders/${folderId}`;
+      const existing = settings.courses.find(c => c.folderId === folderId);
+      if (existing) {
+        if (name && name.trim()) existing.name = name.trim();
+        existing.folderUrl = url;
+      } else {
+        settings.courses.push({
+          folderId,
+          name: (name && name.trim()) ? name.trim() : 'תיקיית קורס',
+          folderUrl: url
+        });
+      }
+      if (!settings.activeCourseId) {
+        settings.activeCourseId = folderId;
+      }
+      saveSettings();
+    }
+
+    // Navigation
+    function showScreen(name) {
+      mainScreen.classList.toggle('active', name === 'main');
+      settingsScreen.classList.toggle('active', name === 'settings');
+      if (name === 'settings') {
+        populateSettingsUI();
+        checkForAppUpdate();
+      } else {
+        renderAll();
+        fetchStatus();
+      }
+    }
+
+    // Course dropdowns
+    function renderCourseSelectors() {
+      const active = getActiveCourse();
+      const fillSelect = (el) => {
+        el.innerHTML = '';
+        if (!settings.courses.length) {
+          const opt = document.createElement('option');
+          opt.value = '';
+          opt.textContent = statusData?.course_name || 'קורס ברירת מחדל';
+          el.appendChild(opt);
+          el.disabled = true;
+          return;
+        }
+        el.disabled = false;
+        settings.courses.forEach(course => {
+          const opt = document.createElement('option');
+          opt.value = course.folderId;
+          opt.textContent = course.name;
+          if (active && course.folderId === active.folderId) opt.selected = true;
+          el.appendChild(opt);
+        });
+      };
+
+      fillSelect(courseSelect);
+      fillSelect(savedCoursesSelect);
+      activeCourseLabel.textContent = active ? active.name : (statusData?.course_name || 'קורס ברירת מחדל');
+      deleteCourseBtn.disabled = settings.courses.length === 0;
+    }
+
+    function populateSettingsUI() {
+      renderCourseSelectors();
+      autoOpenToggle.checked = settings.autoOpen;
+      repoInput.value = settings.repo;
+      tokenInput.value = settings.token;
+      gistIdInput.value = settings.gistId;
+      appVersionLabel.textContent = APP_VERSION;
+    }
+
+    // Friendly error formatting
+    function formatFriendlyError(rawMsg) {
+      if (!rawMsg) return 'אירעה שגיאה בלתי צפויה במהלך הסנכרון.';
+      const str = String(rawMsg);
+      if (str.includes('429') || str.includes('RESOURCE_EXHAUSTED')) {
+        const retryMatch = str.match(/retry in\s+([0-9hms.]+)/i);
+        let extra = '';
+        if (retryMatch) {
+          const h = retryMatch[1].match(/(\d+)h/);
+          const m = retryMatch[1].match(/(\d+)m/);
+          if (h || m) {
+            extra = ` איפוס משוער בעוד כ-${h ? h[1] + ' שעות' : ''}${h && m ? ' ו-' : ''}${m ? m[1] + ' דקות' : ''}.`;
+          }
+        }
+        return 'המכסה היומית של Gemini API (Free Tier) הסתיימה.' + extra;
+      }
+      if (str.includes('invalid_grant') || str.includes('Token has been expired')) {
+        return 'פג תוקף החיבור ל-Google Drive. יש לרענן את ה-Token.';
+      }
+      return str.length > 180 ? str.slice(0, 180) + '...' : str;
+    }
+
+    // Elapsed timer formatting
+    function formatElapsed(startIsoOrMs) {
+      const startMs = typeof startIsoOrMs === 'number'
+        ? startIsoOrMs
+        : Date.parse(startIsoOrMs);
+      if (!startMs || Number.isNaN(startMs)) return '00:00';
+      const diffSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+      const hrs = Math.floor(diffSec / 3600);
+      const mins = Math.floor((diffSec % 3600) / 60);
+      const secs = diffSec % 60;
+      const mm = String(mins).padStart(2, '0');
+      const ss = String(secs).padStart(2, '0');
+      return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+    }
+
+    function updateLiveClock() {
+      const timerEl = document.getElementById('liveTimer');
+      if (!timerEl) return;
+      const startSource = isDispatching ? dispatchStartedAt : statusData?.started_at;
+      timerEl.textContent = formatElapsed(startSource);
+    }
+
+    // Links rendering
+    function renderDriveLinks() {
+      const active = getActiveCourse();
+      const rootUrl = (statusData && isSafeDriveUrl(statusData.root_folder_url))
+        ? statusData.root_folder_url
+        : (active && isSafeDriveUrl(active.folderUrl) ? active.folderUrl : '');
+      const outputUrl = (statusData && isSafeDriveUrl(statusData.output_folder_url))
+        ? statusData.output_folder_url
+        : '';
+
+      if (rootUrl) {
+        rootFolderLink.href = rootUrl;
+        rootFolderLink.classList.remove('disabled');
+      } else {
+        rootFolderLink.href = '#';
+        rootFolderLink.classList.add('disabled');
+      }
+
+      if (outputUrl) {
+        outputFolderLink.href = outputUrl;
+        outputFolderLink.classList.remove('disabled');
+      } else {
+        outputFolderLink.href = '#';
+        outputFolderLink.classList.add('disabled');
+      }
+    }
+
+    // Safe DOM helper
+    function el(tag, attrs = {}, children = []) {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(attrs)) {
+        if (k === 'className') node.className = v;
+        else if (k === 'text') node.textContent = v;
+        else if (k.startsWith('on') && typeof v === 'function') node.addEventListener(k.slice(2).toLowerCase(), v);
+        else node.setAttribute(k, v);
+      }
+      children.forEach(ch => {
+        if (ch) node.appendChild(typeof ch === 'string' ? document.createTextNode(ch) : ch);
+      });
+      return node;
+    }
+
+    function renderStatusCard() {
+      statusCard.innerHTML = '';
+      const configured = Boolean(settings.token && settings.gistId);
+      const isRunning = isDispatching || statusData?.state === 'running';
+
+      syncBtn.disabled = !configured || isRunning;
+
+      // 1. Not configured yet
+      if (!configured) {
+        const box = el('div', { className: 'centered-state' }, [
+          el('div', { className: 'state-headline', text: 'נדרשת הגדרה ראשונית' }),
+          el('p', { className: 'state-sub', text: 'הזיני את ה-Token ומזהה ה-Gist במסך ההגדרות כדי להתחיל לסנכרן.' }),
+          el('button', {
+            className: 'navy-btn',
+            type: 'button',
+            text: 'פתחי הגדרות',
+            onClick: () => showScreen('settings')
+          })
+        ]);
+        statusCard.appendChild(box);
+        return;
+      }
+
+      // 2. Running or Dispatching
+      if (isRunning) {
+        const pct = isDispatching ? 5 : Math.max(0, Math.min(100, Number(statusData?.progress) || 0));
+        const completed = isDispatching ? 0 : (Number(statusData?.completed_lectures) || 0);
+        const total = isDispatching ? 0 : (Number(statusData?.total_lectures) || 0);
+        const startRef = isDispatching ? dispatchStartedAt : statusData?.started_at;
+
+        const headerRow = el('div', { className: 'status-header-row' }, [
+          el('div', { className: 'status-live-title' }, [
+            el('span', { className: 'live-dot' }),
+            el('span', { text: isDispatching ? 'מפעילה סנכרון בענן...' : 'מסנכרנת עכשיו...' })
+          ]),
+          el('span', { id: 'liveTimer', className: 'timer-badge', text: formatElapsed(startRef) })
+        ]);
+        statusCard.appendChild(headerRow);
+
+        if (isDispatching) {
+          statusCard.appendChild(el('div', {
+            className: 'status-detail-muted',
+            text: 'ממתינה לשרת GitHub Actions להתחיל (כ-15–30 שניות)...'
+          }));
+        } else {
+          if (statusData?.current_lecture) {
+            statusCard.appendChild(el('div', { className: 'status-detail', text: statusData.current_lecture }));
+          } else if (statusData?.stage) {
+            statusCard.appendChild(el('div', { className: 'status-detail', text: statusData.stage }));
+          }
+          if (statusData?.current_file) {
+            statusCard.appendChild(el('div', { className: 'status-detail-muted', text: `קובץ: ${statusData.current_file}` }));
+          }
+        }
+
+        const fill = el('div', { className: 'progress-fill' });
+        fill.style.width = `${pct}%`;
+
+        const progressBlock = el('div', { className: 'progress-block' }, [
+          el('div', { className: 'progress-pct', text: `${pct}%` }),
+          el('div', { className: 'progress-track' }, [fill]),
+          total > 0 ? el('div', { className: 'progress-lectures', text: `${completed} מתוך ${total} הרצאות` }) : null
+        ]);
+        statusCard.appendChild(progressBlock);
+
+        if (!isDispatching && statusData?.updated_time_display) {
+          statusCard.appendChild(el('div', { className: 'card-divider' }));
+          statusCard.appendChild(el('div', { className: 'updated-at', text: `עדכון אחרון ${statusData.updated_time_display}` }));
+        }
+        return;
+      }
+
+      // 3. Success state
+      if (statusData?.state === 'success') {
+        const completed = Number(statusData.completed_lectures) || 0;
+        const total = Number(statusData.total_lectures) || 0;
+        const folderUrl = isSafeDriveUrl(statusData.root_folder_url)
+          ? statusData.root_folder_url
+          : (getActiveCourse()?.folderUrl || '');
+
+        const checkSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        checkSvg.setAttribute('width', '22');
+        checkSvg.setAttribute('height', '22');
+        checkSvg.setAttribute('viewBox', '0 0 24 24');
+        checkSvg.setAttribute('fill', 'none');
+        checkSvg.setAttribute('stroke', '#46B94E');
+        checkSvg.setAttribute('stroke-width', '2.1');
+        checkSvg.setAttribute('stroke-linecap', 'round');
+        checkSvg.setAttribute('stroke-linejoin', 'round');
+        checkSvg.innerHTML = '<circle cx="12" cy="12" r="10"></circle><polyline points="8.5 12.5 11 15 16 9.5"></polyline>';
+
+        const headline = el('div', { className: 'state-headline' }, [
+          checkSvg,
+          el('span', { text: 'הסנכרון הסתיים בהצלחה' })
+        ]);
+
+        const children = [headline];
+        if (total > 0) {
+          children.push(el('p', { className: 'state-sub', text: `${completed} מתוך ${total} הרצאות` }));
+        }
+        if (folderUrl) {
+          children.push(el('a', {
+            className: 'navy-btn',
+            href: folderUrl,
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: 'פתחי את תיקיית הקורס',
+            style: 'margin-top: 6px;'
+          }));
+        }
+        if (popupBlocked) {
+          children.push(el('p', { className: 'popup-hint', text: 'הדפדפן חסם את הפתיחה האוטומטית.' }));
+        } else if (statusData.updated_time_display) {
+          children.push(el('p', { className: 'popup-hint', text: `עדכון אחרון ${statusData.updated_time_display}` }));
+        }
+
+        statusCard.appendChild(el('div', { className: 'centered-state' }, children));
+        return;
+      }
+
+      // 4. Error state
+      if (statusData?.state === 'error') {
+        const errSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        errSvg.setAttribute('width', '22');
+        errSvg.setAttribute('height', '22');
+        errSvg.setAttribute('viewBox', '0 0 24 24');
+        errSvg.setAttribute('fill', 'none');
+        errSvg.setAttribute('stroke', '#D64B4B');
+        errSvg.setAttribute('stroke-width', '2.1');
+        errSvg.setAttribute('stroke-linecap', 'round');
+        errSvg.setAttribute('stroke-linejoin', 'round');
+        errSvg.innerHTML = '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>';
+
+        const completed = Number(statusData.completed_lectures) || 0;
+        const total = Number(statusData.total_lectures) || 0;
+
+        const children = [
+          el('div', { className: 'state-headline is-error' }, [
+            errSvg,
+            el('span', { text: statusData.stage || 'שגיאה בסנכרון' })
+          ]),
+          el('div', { className: 'error-box', text: formatFriendlyError(statusData.message) })
+        ];
+
+        if (statusData.current_lecture) {
+          children.push(el('div', {
+            className: 'status-detail-muted',
+            style: 'width: 100%; text-align: right;',
+            text: `נעצר ב: ${statusData.current_lecture}${total > 0 ? ` (${completed} מתוך ${total} הרצאות)` : ''}`
+          }));
+        }
+
+        if (statusData.message) {
+          const details = el('details', { className: 'tech-details' }, [
+            el('summary', { text: 'פרטים טכניים' }),
+            el('pre', { text: statusData.message })
+          ]);
+          children.push(details);
+        }
+
+        if (statusData.updated_time_display) {
+          children.push(el('div', {
+            className: 'updated-at',
+            style: 'width: 100%; text-align: right;',
+            text: `עדכון אחרון ${statusData.updated_time_display}`
+          }));
+        }
+
+        statusCard.appendChild(el('div', { className: 'centered-state' }, children));
+        return;
+      }
+
+      // 5. Empty / Ready state
+      statusCard.appendChild(el('div', { className: 'centered-state' }, [
+        el('div', { className: 'state-headline', text: 'מוכנה לסנכרון' }),
+        el('p', { className: 'state-sub', text: 'בחרי קורס למעלה ולחצי על "סנכרני עכשיו" כדי להתחיל.' })
+      ]));
+    }
+
+    function renderAll() {
+      renderCourseSelectors();
+      renderStatusCard();
+      renderDriveLinks();
+    }
+
+    // GitHub API: Fetch Gist status.json
+    async function fetchStatus() {
+      if (!settings.gistId) {
+        renderAll();
+        return;
+      }
+
+      try {
+        const headers = { 'Accept': 'application/vnd.github+json' };
+        if (settings.token) {
+          headers['Authorization'] = `Bearer ${settings.token}`;
+        }
+
+        const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(settings.gistId)}?t=${Date.now()}`, {
+          headers,
+          cache: 'no-store'
+        });
+
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const gist = await res.json();
+        const fileObj = gist.files && gist.files['status.json'];
+        if (!fileObj || !fileObj.content) {
+          statusData = null;
+          renderAll();
+          return;
+        }
+
+        const parsed = JSON.parse(fileObj.content);
+
+        // If we recently dispatched a sync, wait until Gist shows a newer timestamp or running state
+        if (isDispatching) {
+          const isNewer = parsed.updated_at && parsed.updated_at !== preDispatchUpdatedAt;
+          const timedOut = Date.now() - dispatchStartedAt > 180000;
+          if (parsed.state === 'running' || isNewer || timedOut) {
+            isDispatching = false;
+          }
+        }
+
+        statusData = parsed;
+
+        // Sync discovered course into saved courses list
+        if (parsed.root_folder_id) {
+          upsertCourse(parsed.root_folder_id, parsed.course_name, parsed.root_folder_url);
+        }
+
+        // Handle auto-open on fresh completion triggered during this session
+        if (
+          triggeredInSession &&
+          !isDispatching &&
+          parsed.state === 'success' &&
+          parsed.updated_at &&
+          parsed.updated_at !== lastAutoOpenedUpdatedAt
+        ) {
+          lastAutoOpenedUpdatedAt = parsed.updated_at;
+          triggeredInSession = false;
+          if (settings.autoOpen && isSafeDriveUrl(parsed.root_folder_url)) {
+            const opened = window.open(parsed.root_folder_url, '_blank', 'noopener,noreferrer');
+            popupBlocked = !opened || opened.closed || typeof opened.closed === 'undefined';
+          }
+        }
+
+        renderAll();
+        schedulePolling();
+      } catch (err) {
+        console.warn('Failed to fetch status:', err);
+        schedulePolling();
+      }
+    }
+
+    function schedulePolling() {
+      clearTimeout(pollTimer);
+      clearInterval(clockTimer);
+
+      const activeRun = isDispatching || statusData?.state === 'running';
+      if (activeRun) {
+        clockTimer = setInterval(updateLiveClock, 1000);
+        pollTimer = setTimeout(fetchStatus, 5000);
+      } else if (settings.gistId && !document.hidden) {
+        pollTimer = setTimeout(fetchStatus, 60000);
+      }
+    }
+
+    // GitHub API: Trigger workflow_dispatch
+    async function triggerSync() {
+      if (!settings.token || !settings.repo) {
+        showScreen('settings');
+        showToast('יש להגדיר Token וריפוזיטורי לפני ההפעלה');
+        return;
+      }
+
+      const active = getActiveCourse();
+      const folderInput = active ? active.folderId : '';
+
+      popupBlocked = false;
+      preDispatchUpdatedAt = statusData?.updated_at || null;
+      isDispatching = true;
+      dispatchStartedAt = Date.now();
+      triggeredInSession = true;
+      renderAll();
+
+      try {
+        const res = await fetch(
+          `https://api.github.com/repos/${settings.repo}/actions/workflows/${WORKFLOW_FILE}/dispatches`,
+          {
+            method: 'POST',
+            headers: {
+              'Authorization': `Bearer ${settings.token}`,
+              'Accept': 'application/vnd.github+json',
+              'Content-Type': 'application/json',
+              'X-GitHub-Api-Version': '2022-11-28'
+            },
+            body: JSON.stringify({
+              ref: 'main',
+              inputs: {
+                drive_root_folder_id: folderInput
+              }
+            })
+          }
+        );
+
+        if (!res.ok) {
+          const errText = await res.text().catch(() => '');
+          throw new Error(`שגיאה ${res.status}${errText ? ': ' + errText : ''}`);
+        }
+
+        showToast('הסנכרון הופעל בענן');
+        schedulePolling();
+      } catch (err) {
+        isDispatching = false;
+        triggeredInSession = false;
+        renderAll();
+        showToast('לא ניתן להפעיל סנכרון — בדקי את ה-Token והריפוזיטורי');
+        console.error(err);
+      }
+    }
+
+    // Version Check & Update
+    async function checkForAppUpdate(forceReloadIfUpdated = false) {
+      updateAppBtn.disabled = true;
+      versionStatus.innerHTML = '';
+      versionStatus.appendChild(el('span', { className: 'spinner' }));
+      versionStatus.appendChild(el('span', { text: 'בודקת אם יש גרסה חדשה...' }));
+
+      try {
+        const res = await fetch(`./version.json?t=${Date.now()}`, { cache: 'no-store' });
+        if (!res.ok) throw new Error('version fetch failed');
+        const data = await res.json();
+        const remoteVer = String(data.version || APP_VERSION).trim();
+
+        if (remoteVer !== APP_VERSION) {
+          availableUpdateVersion = remoteVer;
+          versionStatus.textContent = `זמינה גרסה חדשה: ${remoteVer}`;
+          if (forceReloadIfUpdated) {
+            await performAppUpdate();
+            return;
+          }
+        } else {
+          availableUpdateVersion = null;
+          versionStatus.textContent = 'האפליקציה מעודכנת לגרסה האחרונה.';
+          if (forceReloadIfUpdated) {
+            await performAppUpdate();
+            return;
+          }
+        }
+      } catch (e) {
+        versionStatus.textContent = 'לא ניתן לבדוק עדכונים כרגע.';
+      } finally {
+        updateAppBtn.disabled = false;
+      }
+    }
+
+    async function performAppUpdate() {
+      versionStatus.innerHTML = '';
+      versionStatus.appendChild(el('span', { className: 'spinner' }));
+      versionStatus.appendChild(el('span', { text: 'מעדכנת גרסה...' }));
+
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map(k => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(r => r.update()));
+        }
+      } catch (e) {}
+
+      window.location.reload();
+    }
+
+    // Modal handlers
+    function openFolderModal() {
+      folderUrlInput.value = '';
+      folderNameInput.value = '';
+      folderModalError.textContent = '';
+      folderModal.classList.add('open');
+      setTimeout(() => folderUrlInput.focus(), 80);
+    }
+
+    function closeFolderModal() {
+      folderModal.classList.remove('open');
+    }
+
+    // Event Listeners
+    openSettingsBtn.addEventListener('click', () => showScreen('settings'));
+    backBtn.addEventListener('click', () => showScreen('main'));
+    syncBtn.addEventListener('click', triggerSync);
+
+    const onCourseChanged = (e) => {
+      settings.activeCourseId = e.target.value;
+      saveSettings();
+      renderAll();
+    };
+    courseSelect.addEventListener('change', onCourseChanged);
+    savedCoursesSelect.addEventListener('change', onCourseChanged);
+
+    changeFolderBtn.addEventListener('click', openFolderModal);
+    cancelFolderBtn.addEventListener('click', closeFolderModal);
+    folderModal.addEventListener('click', (e) => {
+      if (e.target === folderModal) closeFolderModal();
+    });
+
+    saveFolderBtn.addEventListener('click', () => {
+      const folderId = extractDriveFolderId(folderUrlInput.value);
+      if (!folderId) {
+        folderModalError.textContent = 'הדביקי קישור תקין לתיקיית Google Drive או מזהה תיקייה.';
+        return;
+      }
+      const name = folderNameInput.value.trim() || 'תיקיית קורס';
+      upsertCourse(folderId, name);
+      settings.activeCourseId = folderId;
+      saveSettings();
+      closeFolderModal();
+      renderAll();
+      showToast('תיקיית הקורס עודכנה');
+    });
+
+    deleteCourseBtn.addEventListener('click', () => {
+      const active = getActiveCourse();
+      if (!active) return;
+      if (!confirm(`למחוק את "${active.name}" מרשימת הקורסים השמורים?`)) return;
+      settings.courses = settings.courses.filter(c => c.folderId !== active.folderId);
+      settings.activeCourseId = settings.courses[0]?.folderId || '';
+      saveSettings();
+      renderAll();
+      showToast('הקורס הוסר מהרשימה');
+    });
+
+    autoOpenToggle.addEventListener('change', () => {
+      settings.autoOpen = autoOpenToggle.checked;
+      saveSettings();
+    });
+
+    repoInput.addEventListener('change', () => {
+      settings.repo = repoInput.value.trim() || DEFAULT_REPO;
+      repoInput.value = settings.repo;
+      saveSettings();
+      showToast('הריפוזיטורי נשמר');
+    });
+
+    tokenInput.addEventListener('change', () => {
+      settings.token = tokenInput.value.trim();
+      saveSettings();
+      showToast('ה-Token נשמר בדפדפן');
+    });
+
+    gistIdInput.addEventListener('change', () => {
+      // Allow pasting full gist URL or just ID
+      const val = gistIdInput.value.trim();
+      const match = val.match(/gist\.github\.com\/[^/]+\/([a-f0-9]+)/i);
+      settings.gistId = match ? match[1] : val;
+      gistIdInput.value = settings.gistId;
+      saveSettings();
+      showToast('מזהה ה-Gist נשמר');
+    });
+
+    toggleTokenBtn.addEventListener('click', () => {
+      const isHidden = tokenInput.type === 'password';
+      tokenInput.type = isHidden ? 'text' : 'password';
+    });
+
+    updateAppBtn.addEventListener('click', () => checkForAppUpdate(true));
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && settings.gistId) {
+        fetchStatus();
+      }
+    });
+
+    // Register Service Worker
+    if ('serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      });
+    }
+
+    // Init
+    renderAll();
+    fetchStatus();
+  </script>
+</body>
+</html>
