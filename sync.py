@@ -50,13 +50,14 @@ STATUS_GIST_FILENAME = "status.json"
 EXTRACTION_VERSION = 4
 OUTPUT_SCHEMA_VERSION = 5
 
-PDF_CHUNK_PAGES = 3
+PDF_CHUNK_PAGES = 2
 SLIDES_CHUNK_PAGES = 3
 HANDWRITING_CHUNK_PAGES = 2
 GEMINI_SLEEP_SECONDS = float(os.getenv("GEMINI_SLEEP_SECONDS", "5"))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "auto").strip() or "auto"
 GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "auto").strip() or "auto"
 MODEL_COOLDOWN_SECONDS = 180
+MIN_MODEL_VERSION = (2, 5)
 
 IMAGE_MIMES = {
     "image/jpeg",
@@ -67,7 +68,14 @@ IMAGE_MIMES = {
     "image/heif",
 }
 
+LOW_QUALITY_MODEL_TOKENS = (
+    "lite",
+    "nano",
+    "8b",
+)
+
 EXCLUDED_MODEL_TOKENS = (
+    *LOW_QUALITY_MODEL_TOKENS,
     "tts",
     "image",
     "live",
@@ -200,29 +208,36 @@ class StatusReporter:
 
 
 # ---------------------------------------------------------------------------
-# Gemini dynamic model discovery & quality-aware fallback runner
+# Gemini dynamic model discovery & strict quality-only runner
 # ---------------------------------------------------------------------------
 
 def _strip_models_prefix(name: str) -> str:
     return name[7:] if name.startswith("models/") else name
 
 
+def _is_blocked_low_quality_model(model_name: str) -> bool:
+    lower = _strip_models_prefix(model_name).lower()
+    return any(tok in lower for tok in LOW_QUALITY_MODEL_TOKENS)
+
+
 def _parse_gemini_version(model_name: str) -> tuple[str, int, int, int, int] | None:
-    """מחזיר (tier, major, minor, is_stable, rev) עבור מודלי flash / flash-lite / pro."""
+    """מחזיר (tier, major, minor, is_stable, rev) אך ורק עבור מודלי flash / pro מלאים ואיכותיים (ללא lite)."""
+    if _is_blocked_low_quality_model(model_name):
+        return None
     m = re.match(
-        r"^gemini-(\d+)(?:\.(\d+))?-(flash|pro)(-lite)?(?:-(preview|exp)(?:-[\d-]+)?|-(\d{3}))?$",
+        r"^gemini-(\d+)(?:\.(\d+))?-(flash|pro)(?:-(preview|exp)(?:-[\d-]+)?|-(\d{3}))?$",
         model_name,
     )
     if not m:
         return None
     major = int(m.group(1))
     minor = int(m.group(2) or 0)
+    if (major, minor) < MIN_MODEL_VERSION:
+        return None
     family = m.group(3)
-    is_lite = bool(m.group(4))
-    is_stable = 0 if m.group(5) else 1
-    rev = int(m.group(6) or 0)
-    tier = "flash-lite" if (family == "flash" and is_lite) else family
-    return (tier, major, minor, is_stable, rev)
+    is_stable = 0 if m.group(4) else 1
+    rev = int(m.group(5) or 0)
+    return (family, major, minor, is_stable, rev)
 
 
 def list_available_text_models(client: genai.Client) -> list[str]:
@@ -231,48 +246,48 @@ def list_available_text_models(client: genai.Client) -> list[str]:
         for m in client.models.list():
             raw_name = getattr(m, "name", "") or ""
             short = _strip_models_prefix(raw_name)
-            if not short.startswith("gemini-"):
+            short_lower = short.lower()
+            if not short_lower.startswith("gemini-"):
                 continue
-            if any(tok in short for tok in EXCLUDED_MODEL_TOKENS):
+            if any(tok in short_lower for tok in EXCLUDED_MODEL_TOKENS):
                 continue
             actions = getattr(m, "supported_actions", None)
             if actions is not None and "generateContent" not in actions:
                 continue
             available.append(short)
     except Exception as e:
-        log.warning("לא ניתן היה לשלוף את רשימת המודלים מה-API (%s); משתמש בגיבוי.", e)
-        available = [
-            "gemini-flash-latest",
-            "gemini-2.5-flash",
-            "gemini-2.0-flash",
-            "gemini-flash-lite-latest",
-        ]
+        log.warning("לא ניתן היה לשלוף את רשימת המודלים מה-API (%s); משתמש בגיבוי איכותי בלבד.", e)
+        available = ["gemini-flash-latest"]
     return available
 
 
 def rank_candidate_models(
     available: list[str],
     preferred: str = "auto",
-    allow_lite: bool = True,
     allow_pro: bool = False,
 ) -> list[str]:
     """
-    מדרג מודלים לפי איכות:
-    1. מודל מועדף שהוגדר מפורשות (אם קיים).
+    מדרג אך ורק מודלים איכותיים (ללא Lite / Nano / 8B וללא דגמים ישנים מתחת ל-2.5):
+    1. מודל מועדף שהוגדר מפורשות (אם אינו חסום).
     2. gemini-flash-latest.
-    3. דגמי Flash מלאים לפי גרסה (יציבים לפני preview, חדשים לפני ישנים).
+    3. דגמי Flash מלאים לפי גרסה (חדשים לפני ישנים, יציבים לפני preview).
     4. אם allow_pro=True (עבור כתב יד): דגמי Pro.
-    5. אם allow_lite=True (עבור מאמרים/מצגות): flash-lite כמוצא אחרון בלבד.
     """
-    avail_set = set(available)
+    filtered_available = [m for m in available if not _is_blocked_low_quality_model(m)]
+    avail_set = set(filtered_available)
     ranked: list[str] = []
 
     def add_unique(name: str) -> None:
-        if name and name not in ranked:
+        if name and not _is_blocked_low_quality_model(name) and name not in ranked:
             ranked.append(name)
 
     if preferred and preferred.lower() != "auto":
-        add_unique(_strip_models_prefix(preferred))
+        clean_pref = _strip_models_prefix(preferred)
+        if _is_blocked_low_quality_model(clean_pref):
+            raise ValueError(
+                f"המודל {clean_pref} חסום — מודלים קלים (Lite/Nano/8B) אינם מאושרים לעיבוד."
+            )
+        add_unique(clean_pref)
 
     if "gemini-flash-latest" in avail_set:
         add_unique("gemini-flash-latest")
@@ -280,9 +295,8 @@ def rank_candidate_models(
     by_tier: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {
         "flash": [],
         "pro": [],
-        "flash-lite": [],
     }
-    for name in available:
+    for name in filtered_available:
         if name in ranked:
             continue
         parsed = _parse_gemini_version(name)
@@ -303,16 +317,8 @@ def rank_candidate_models(
         for _, name in by_tier["pro"]:
             add_unique(name)
 
-    if allow_lite:
-        if "gemini-flash-lite-latest" in avail_set:
-            add_unique("gemini-flash-lite-latest")
-        for _, name in by_tier["flash-lite"]:
-            add_unique(name)
-
     if not ranked:
-        ranked = ["gemini-flash-latest", "gemini-2.5-flash"]
-        if allow_lite:
-            ranked.append("gemini-flash-lite-latest")
+        ranked = ["gemini-flash-latest"]
 
     return ranked
 
@@ -340,7 +346,9 @@ class GeminiRunner:
         status_callback: Callable[[str], None] | None = None,
     ):
         self.client = client
-        self.candidates = candidates
+        self.candidates = [m for m in candidates if not _is_blocked_low_quality_model(m)]
+        if not self.candidates:
+            raise RuntimeError(f"לא נמצאו מודלי Gemini איכותיים זמינים ({label}).")
         self.label = label
         self.status_callback = status_callback
         self.disabled_models: set[str] = set()
@@ -348,8 +356,9 @@ class GeminiRunner:
         self.thinking_budget_supported: dict[str, bool] = {}
         self.file_models_used: list[str] = []
         self.file_used_fallback: bool = False
-        backups = ", ".join(self.candidates[1:6]) or "אין"
-        log.info("מודל Gemini (%s): %s (גיבויים: %s)", label, self.candidates[0], backups)
+        self._showing_wait_msg: bool = False
+        backups = ", ".join(self.candidates[1:6]) or "אין (עוצר בשגיאה בעומס)"
+        log.info("מודל Gemini (%s): %s (גיבויים איכותיים: %s)", label, self.candidates[0], backups)
 
     def reset_file_tracking(self) -> None:
         self.file_models_used = []
@@ -360,6 +369,11 @@ class GeminiRunner:
             self.file_models_used.append(model_name)
         if model_name != self.candidates[0]:
             self.file_used_fallback = True
+
+    def _notify_wait(self, text: str) -> None:
+        if self.status_callback:
+            self._showing_wait_msg = bool(text)
+            self.status_callback(text)
 
     def _build_config(self, model_name: str, disable_thinking: bool) -> types.GenerateContentConfig:
         if disable_thinking and self.thinking_budget_supported.get(model_name, True):
@@ -375,17 +389,25 @@ class GeminiRunner:
     def generate(
         self,
         contents: list,
-        max_retries: int = 2,
+        max_retries: int = 3,
         disable_thinking: bool = False,
     ) -> str:
         now = time.monotonic()
-        non_disabled = [m for m in self.candidates if m not in self.disabled_models]
+        non_disabled = [
+            m
+            for m in self.candidates
+            if m not in self.disabled_models and not _is_blocked_low_quality_model(m)
+        ]
         ready = [m for m in non_disabled if self.model_cooldown_until.get(m, 0.0) <= now]
         ordered_to_try = ready + [m for m in non_disabled if m not in ready]
 
         last_error: Exception | None = None
+        last_transient_error: Exception | None = None
 
         for idx, model_name in enumerate(ordered_to_try):
+            if _is_blocked_low_quality_model(model_name):
+                continue
+
             attempt = 0
             while attempt < max_retries:
                 attempt += 1
@@ -396,9 +418,11 @@ class GeminiRunner:
                         config=self._build_config(model_name, disable_thinking),
                     )
                     self.model_cooldown_until.pop(model_name, None)
+                    if self._showing_wait_msg:
+                        self._notify_wait("")
                     self._record_model_use(model_name)
                     if model_name != self.candidates[0]:
-                        log.info("  [גיבוי %s] מנה עובדה בהצלחה באמצעות %s", self.label, model_name)
+                        log.info("  [גיבוי איכותי %s] מנה עובדה בהצלחה באמצעות %s", self.label, model_name)
                     time.sleep(GEMINI_SLEEP_SECONDS)
                     return _extract_response_text(response)
                 except Exception as e:
@@ -435,11 +459,16 @@ class GeminiRunner:
                         if idx + 1 < len(ordered_to_try):
                             next_model = ordered_to_try[idx + 1]
                             log.warning(
-                                "המודל %s אינו זמין — עובר אוטומטית למודל הבא: %s",
+                                "המודל %s אינו זמין — עובר אוטומטית למודל האיכותי הבא: %s",
                                 model_name,
                                 next_model,
                             )
                             break
+                        if last_transient_error is not None:
+                            raise RuntimeError(
+                                f"כל המודלים האיכותיים של Gemini ({self.label}) עמוסים כרגע — "
+                                f"הריצה נעצרה כדי לא להתפשר על איכות הפענוח. נסי שוב מאוחר יותר. ({last_transient_error})"
+                            ) from last_transient_error
                         raise
 
                     is_transient = any(
@@ -448,6 +477,7 @@ class GeminiRunner:
                     ) or any(k in msg_lower for k in ("high demand", "overloaded"))
 
                     if is_transient:
+                        last_transient_error = e
                         if attempt < max_retries:
                             wait = 15 * attempt
                             log.warning(
@@ -457,8 +487,7 @@ class GeminiRunner:
                                 max_retries,
                                 wait,
                             )
-                            if self.status_callback:
-                                self.status_callback(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
+                            self._notify_wait(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
                             time.sleep(wait)
                             continue
 
@@ -466,24 +495,32 @@ class GeminiRunner:
                         if idx + 1 < len(ordered_to_try):
                             next_model = ordered_to_try[idx + 1]
                             log.warning(
-                                "המודל %s עמוס גם אחרי %d ניסיונות — עובר זמנית למודל גיבוי: %s (צינון %d שניות)",
+                                "המודל %s עמוס גם אחרי %d ניסיונות — עובר זמנית למודל איכותי חלופי: %s (צינון %d שניות)",
                                 model_name,
                                 max_retries,
                                 next_model,
                                 MODEL_COOLDOWN_SECONDS,
                             )
-                            if self.status_callback:
-                                self.status_callback(
-                                    f"עומס ב-{model_name}, עוברת זמנית למודל גיבוי ({next_model})..."
-                                )
+                            self._notify_wait(
+                                f"עומס ב-{model_name}, מנסה מודל איכותי חלופי ({next_model})..."
+                            )
                             break
-                        raise
+
+                        raise RuntimeError(
+                            f"כל המודלים האיכותיים של Gemini ({self.label}) עמוסים כרגע — "
+                            f"הריצה נעצרה כדי לא להתפשר על איכות הפענוח. נסי שוב מאוחר יותר. ({e})"
+                        ) from e
 
                     raise
 
+        if last_transient_error is not None:
+            raise RuntimeError(
+                f"כל המודלים האיכותיים של Gemini ({self.label}) עמוסים כרגע — "
+                f"הריצה נעצרה כדי לא להתפשר על איכות הפענוח. נסי שוב מאוחר יותר. ({last_transient_error})"
+            ) from last_transient_error
         if last_error is not None:
             raise last_error
-        raise RuntimeError(f"כל מודלי Gemini ({self.label}) נכשלו.")
+        raise RuntimeError(f"כל המודלים האיכותיים של Gemini ({self.label}) נכשלו.")
 
 
 # ---------------------------------------------------------------------------
@@ -1369,7 +1406,10 @@ def _run_slides_batch(
 
 
 def extract_slides_pdf(
-    runner: GeminiRunner, pdf_bytes: bytes, file_name: str
+    runner: GeminiRunner,
+    pdf_bytes: bytes,
+    file_name: str,
+    progress_callback: Callable[[int, int, int, str], None] | None = None,
 ) -> tuple[str, bool]:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     num_pages = len(doc)
@@ -1388,6 +1428,8 @@ def extract_slides_pdf(
     for start in range(0, num_pages, SLIDES_CHUNK_PAGES):
         end = min(start + SLIDES_CHUNK_PAGES, num_pages)
         log.info("    מעבד שקופיות %d-%d מתוך %d...", start + 1, end, num_pages)
+        if progress_callback:
+            progress_callback(start + 1, end, num_pages, "שקופיות")
         chunk_text, batch_raw_texts = _run_slides_batch(runner, doc, start, end, num_pages)
         ok, reason = _slides_batch_looks_valid(chunk_text, start + 1, end, batch_raw_texts)
 
@@ -1412,7 +1454,10 @@ def extract_slides_pdf(
 
 
 def extract_handwriting_pdf(
-    handwriting_runner: GeminiRunner, pdf_bytes: bytes, file_name: str
+    handwriting_runner: GeminiRunner,
+    pdf_bytes: bytes,
+    file_name: str,
+    progress_callback: Callable[[int, int, int, str], None] | None = None,
 ) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     num_pages = len(doc)
@@ -1436,6 +1481,8 @@ def extract_handwriting_pdf(
     for start in range(0, num_pages, HANDWRITING_CHUNK_PAGES):
         end = min(start + HANDWRITING_CHUNK_PAGES, num_pages)
         log.info("    מפענח כתב יד עמודים %d-%d מתוך %d...", start + 1, end, num_pages)
+        if progress_callback:
+            progress_callback(start + 1, end, num_pages, "עמודים")
         contents: list = []
         for idx in range(start, end):
             contents.append(f"--- עמוד {idx + 1} מתוך {num_pages} ---")
@@ -1453,7 +1500,12 @@ def extract_handwriting_pdf(
     return "\n\n".join(chunks_output).strip()
 
 
-def extract_article_pdf(runner: GeminiRunner, pdf_bytes: bytes, file_name: str) -> str:
+def extract_article_pdf(
+    runner: GeminiRunner,
+    pdf_bytes: bytes,
+    file_name: str,
+    progress_callback: Callable[[int, int, int, str], None] | None = None,
+) -> str:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     num_pages = len(doc)
     raw_pages = [page.get_text("text") for page in doc]
@@ -1477,6 +1529,8 @@ def extract_article_pdf(runner: GeminiRunner, pdf_bytes: bytes, file_name: str) 
     for start in range(0, num_pages, PDF_CHUNK_PAGES):
         end = min(start + PDF_CHUNK_PAGES, num_pages)
         log.info("    מעבד עמודים %d-%d מתוך %d...", start + 1, end, num_pages)
+        if progress_callback:
+            progress_callback(start + 1, end, num_pages, "עמודים")
         contents: list = []
         for idx in range(start, end):
             contents.append(f"--- עמוד {idx + 1} מתוך {num_pages} ---")
@@ -1515,6 +1569,7 @@ def extract_file_content(
     handwriting_runner: GeminiRunner,
     file_meta: dict,
     category: str,
+    progress_callback: Callable[[int, int, int, str], None] | None = None,
 ) -> tuple[str | None, dict]:
     mime = file_meta["mimeType"]
     fid = file_meta["id"]
@@ -1523,15 +1578,29 @@ def extract_file_content(
     if mime == "application/pdf":
         pdf_bytes = download_bytes(service, fid)
         if category == "slides":
-            text, has_selectable = extract_slides_pdf(flash_runner, pdf_bytes, name)
+            text, has_selectable = extract_slides_pdf(
+                flash_runner, pdf_bytes, name, progress_callback=progress_callback
+            )
             return text, {"has_selectable_text": has_selectable}
         if category == "summary":
-            return extract_handwriting_pdf(handwriting_runner, pdf_bytes, name), {}
-        return extract_article_pdf(flash_runner, pdf_bytes, name), {}
+            return (
+                extract_handwriting_pdf(
+                    handwriting_runner, pdf_bytes, name, progress_callback=progress_callback
+                ),
+                {},
+            )
+        return (
+            extract_article_pdf(
+                flash_runner, pdf_bytes, name, progress_callback=progress_callback
+            ),
+            {},
+        )
 
     if mime == GSLIDES_MIME:
         pdf_bytes = export_bytes(service, fid, "application/pdf")
-        text, has_selectable = extract_slides_pdf(flash_runner, pdf_bytes, name)
+        text, has_selectable = extract_slides_pdf(
+            flash_runner, pdf_bytes, name, progress_callback=progress_callback
+        )
         return text, {"has_selectable_text": has_selectable}
 
     if mime in IMAGE_MIMES:
@@ -1793,7 +1862,6 @@ def run_sync():
             rank_candidate_models(
                 available_models,
                 preferred=GEMINI_MODEL,
-                allow_lite=True,
                 allow_pro=False,
             ),
             label="כללי",
@@ -1809,7 +1877,6 @@ def run_sync():
             rank_candidate_models(
                 available_models,
                 preferred=hw_preferred,
-                allow_lite=False,
                 allow_pro=True,
             ),
             label="כתב יד",
@@ -1909,20 +1976,38 @@ def run_sync():
                     continue
 
                 short_file_name = Path(f["display_path"]).name
+                file_base_frac = 0.1 + 0.6 * (f_idx / num_files)
+                file_span_frac = 0.6 / num_files
+
                 reporter.update(
                     current_lecture=folder_name,
                     current_file=short_file_name,
                     stage="מפענחת קובץ...",
                     message="",
-                    progress=calc_progress(lec_idx, 0.1 + 0.6 * (f_idx / num_files)),
+                    progress=calc_progress(lec_idx, file_base_frac),
                 )
+
+                def on_page_progress(start_p: int, end_p: int, total_p: int, unit: str) -> None:
+                    page_ratio = (start_p - 1) / max(1, total_p)
+                    range_txt = f"{start_p}-{end_p}" if start_p != end_p else f"{start_p}"
+                    reporter.update(
+                        current_lecture=folder_name,
+                        current_file=f"{short_file_name} ({unit} {range_txt} מתוך {total_p})",
+                        stage="מפענחת קובץ...",
+                        progress=calc_progress(lec_idx, file_base_frac + file_span_frac * page_ratio),
+                    )
 
                 flash_runner.reset_file_tracking()
                 handwriting_runner.reset_file_tracking()
 
                 log.info("[%s] מעבד קובץ: %s", folder_name, f["display_path"])
                 extracted, extra_meta = extract_file_content(
-                    service, flash_runner, handwriting_runner, f, category
+                    service,
+                    flash_runner,
+                    handwriting_runner,
+                    f,
+                    category,
+                    progress_callback=on_page_progress,
                 )
                 if extracted is None:
                     continue
@@ -2101,10 +2186,10 @@ def run_sync():
 
         if fallback_files:
             if len(fallback_files) == 1:
-                summary_msg += " (קובץ אחד עובד באמצעות מודל גיבוי עקב עומס זמני)."
+                summary_msg += " (קובץ אחד עובד באמצעות מודל איכותי חלופי עקב עומס זמני)."
             else:
-                summary_msg += f" ({len(fallback_files)} קבצים עובדו באמצעות מודל גיבוי עקב עומס זמני)."
-            log.info("קבצים שעובדו במודל גיבוי: %s", "; ".join(fallback_files))
+                summary_msg += f" ({len(fallback_files)} קבצים עובדו באמצעות מודל איכותי חלופי עקב עומס זמני)."
+            log.info("קבצים שעובדו במודל איכותי חלופי: %s", "; ".join(fallback_files))
 
         reporter.update(
             state="success",
