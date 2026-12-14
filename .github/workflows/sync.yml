@@ -8,9 +8,18 @@ on:
         required: false
         type: string
         default: ""
-  schedule:
-    # ריצה לילית אוטומטית (02:00 UTC ≈ 04:00 בחורף / 05:00 בקיץ שעון ישראל)
-    - cron: "0 2 * * *"
+      target_lecture:
+        description: "מזהה או שם שיעור ספציפי לעדכון (ריק = כל השיעורים)"
+        required: false
+        type: string
+        default: ""
+      scan_only:
+        description: "רענון רשימת השיעורים מהדרייב בלבד (ללא עיבוד ב-Gemini)"
+        required: false
+        type: boolean
+        default: false
+  # schedule:
+  #   - cron: "0 2 * * *"
 
 concurrency:
   group: course-sync
@@ -42,6 +51,8 @@ jobs:
       - name: Run course sync
         env:
           DRIVE_ROOT_FOLDER_ID: ${{ inputs.drive_root_folder_id || secrets.DRIVE_ROOT_FOLDER_ID }}
+          TARGET_LECTURE: ${{ inputs.target_lecture }}
+          SCAN_ONLY: ${{ inputs.scan_only }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
           STATUS_GIST_ID: ${{ secrets.STATUS_GIST_ID }}

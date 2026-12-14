@@ -127,7 +127,7 @@
       to { opacity: 1; transform: translateY(0); }
     }
 
-    /* Main Header: Logo + Wordmark aligned right (matching mockup), Gear on left */
+    /* Main Header */
     .main-topbar {
       display: flex;
       align-items: center;
@@ -163,7 +163,6 @@
       overflow: hidden;
     }
 
-    /* Compensate for vertical transparent padding inside wordmark.png */
     .brand-wordmark {
       height: clamp(54px, 8.2dvh, 72px);
       max-width: 100%;
@@ -238,7 +237,7 @@
       letter-spacing: -0.2px;
     }
 
-    /* Course Select */
+    /* Selectors */
     .select-wrap {
       position: relative;
       display: flex;
@@ -259,10 +258,16 @@
       color: var(--text);
       cursor: pointer;
       outline: none;
+      text-overflow: ellipsis;
     }
 
     .select-wrap select:focus {
       border-color: var(--navy);
+    }
+
+    .select-wrap select:disabled {
+      opacity: 0.6;
+      cursor: default;
     }
 
     .select-wrap.flat select {
@@ -286,6 +291,55 @@
       left: 4px;
     }
 
+    /* Lecture Picker Row */
+    .lecture-picker-row {
+      display: flex;
+      align-items: stretch;
+      gap: 8px;
+    }
+
+    .lecture-select-wrap {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .lecture-select-wrap select {
+      font-size: clamp(14px, 1.9dvh, 15.5px);
+      font-weight: 500;
+      padding: clamp(9px, 1.4dvh, 11px) 14px clamp(9px, 1.4dvh, 11px) 36px;
+    }
+
+    .refresh-lectures-btn {
+      width: clamp(42px, 5.8dvh, 48px);
+      flex-shrink: 0;
+      border-radius: var(--radius-md);
+      border: 1px solid var(--border);
+      background: var(--mint-btn);
+      color: var(--navy);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: background 0.15s, transform 0.1s, opacity 0.15s;
+    }
+
+    .refresh-lectures-btn:hover:not(:disabled) {
+      background: var(--mint-btn-hover);
+    }
+
+    .refresh-lectures-btn:active:not(:disabled) {
+      transform: scale(0.95);
+    }
+
+    .refresh-lectures-btn:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
+    .refresh-lectures-btn.is-spinning svg {
+      animation: spin 1s linear infinite;
+    }
+
     /* Sync Button */
     .sync-btn {
       width: 100%;
@@ -295,9 +349,12 @@
       background: var(--surface);
       color: var(--navy);
       font-family: inherit;
-      font-size: clamp(16.5px, 2.3dvh, 18px);
+      font-size: clamp(16px, 2.25dvh, 18px);
       font-weight: 700;
       cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
       transition: background 0.15s, transform 0.1s, color 0.15s;
     }
 
@@ -433,6 +490,14 @@
       word-break: break-word;
     }
 
+    .status-live-note {
+      margin-top: 6px;
+      font-size: 13px;
+      color: var(--success-teal);
+      font-weight: 500;
+      word-break: break-word;
+    }
+
     /* Inline Progress Row */
     .progress-inline-row {
       display: flex;
@@ -503,6 +568,7 @@
       font-size: clamp(14px, 1.85dvh, 15px);
       color: var(--text-muted);
       margin: 0;
+      line-height: 1.45;
     }
 
     .popup-hint {
@@ -1034,6 +1100,23 @@
         </span>
       </div>
 
+      <div class="lecture-picker-row">
+        <div class="select-wrap lecture-select-wrap">
+          <select id="lectureSelect" aria-label="בחירת שיעור לסנכרון"></select>
+          <span class="select-chevron" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </span>
+        </div>
+        <button id="refreshLecturesBtn" class="refresh-lectures-btn" type="button" title="רענון רשימת השיעורים מהדרייב" aria-label="רענון רשימת השיעורים מהדרייב">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="23 4 23 10 17 10"></polyline>
+            <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+          </svg>
+        </button>
+      </div>
+
       <button id="syncBtn" class="sync-btn" type="button">סנכרני עכשיו</button>
 
       <!-- Dynamic Status Area -->
@@ -1217,7 +1300,9 @@
     // State
     let settings = loadSettings();
     let statusData = null;
+    let selectedLectureId = '';
     let isDispatching = false;
+    let dispatchMode = 'sync'; // 'sync' | 'scan'
     let dispatchStartedAt = null;
     let preDispatchUpdatedAt = null;
     let triggeredInSession = false;
@@ -1233,6 +1318,8 @@
     const openSettingsBtn = document.getElementById('openSettingsBtn');
     const backBtn = document.getElementById('backBtn');
     const courseSelect = document.getElementById('courseSelect');
+    const lectureSelect = document.getElementById('lectureSelect');
+    const refreshLecturesBtn = document.getElementById('refreshLecturesBtn');
     const syncBtn = document.getElementById('syncBtn');
     const statusCard = document.getElementById('statusCard');
     const rootFolderLink = document.getElementById('rootFolderLink');
@@ -1270,7 +1357,10 @@
             gistId: parsed.gistId || '',
             autoOpen: typeof parsed.autoOpen === 'boolean' ? parsed.autoOpen : true,
             courses: Array.isArray(parsed.courses) ? parsed.courses : [],
-            activeCourseId: parsed.activeCourseId || ''
+            activeCourseId: parsed.activeCourseId || '',
+            lecturesByCourse: (parsed.lecturesByCourse && typeof parsed.lecturesByCourse === 'object')
+              ? parsed.lecturesByCourse
+              : {}
           };
         }
       } catch (e) {}
@@ -1280,7 +1370,8 @@
         gistId: '',
         autoOpen: true,
         courses: [],
-        activeCourseId: ''
+        activeCourseId: '',
+        lecturesByCourse: {}
       };
     }
 
@@ -1313,6 +1404,22 @@
     function getActiveCourse() {
       if (!settings.courses.length) return null;
       return settings.courses.find(c => c.folderId === settings.activeCourseId) || settings.courses[0];
+    }
+
+    function getLecturesForActiveCourse() {
+      const active = getActiveCourse();
+      const targetCourseId = active ? active.folderId : (statusData?.root_folder_id || '');
+      if (
+        statusData &&
+        Array.isArray(statusData.available_lectures) &&
+        (!targetCourseId || statusData.root_folder_id === targetCourseId)
+      ) {
+        return statusData.available_lectures;
+      }
+      if (targetCourseId && Array.isArray(settings.lecturesByCourse[targetCourseId])) {
+        return settings.lecturesByCourse[targetCourseId];
+      }
+      return [];
     }
 
     function upsertCourse(folderId, name, folderUrl) {
@@ -1377,6 +1484,62 @@
       deleteCourseBtn.disabled = settings.courses.length === 0;
     }
 
+    function renderLectureSelector() {
+      const configured = Boolean(settings.token && settings.gistId);
+      const isRunning = isDispatching || statusData?.state === 'running';
+      const isScanRunning = isRunning && (isDispatching ? dispatchMode === 'scan' : Boolean(statusData?.scan_only));
+      const lectures = getLecturesForActiveCourse();
+
+      if (selectedLectureId && !lectures.some(l => l.id === selectedLectureId)) {
+        selectedLectureId = '';
+      }
+
+      lectureSelect.innerHTML = '';
+
+      const allOpt = document.createElement('option');
+      allOpt.value = '';
+      if (lectures.length > 0) {
+        const pending = lectures.filter(l => l.needs_sync).length;
+        if (pending === 0) {
+          allOpt.textContent = `כל השיעורים (${lectures.length} — הכל מעודכן)`;
+        } else if (pending === 1) {
+          allOpt.textContent = 'כל השיעורים (שיעור 1 ממתין לעדכון)';
+        } else {
+          allOpt.textContent = `כל השיעורים (${pending} ממתינים לעדכון)`;
+        }
+      } else {
+        allOpt.textContent = 'כל השיעורים (לחצי ↻ לטעינת רשימה)';
+      }
+      lectureSelect.appendChild(allOpt);
+
+      lectures.forEach(lec => {
+        const opt = document.createElement('option');
+        opt.value = lec.id;
+        if (lec.needs_sync) {
+          opt.textContent = `● ${lec.name} — ממתין לעדכון`;
+        } else if (lec.synced) {
+          opt.textContent = `✓ ${lec.name} — מעודכן`;
+        } else if (lec.file_count === 0) {
+          opt.textContent = `${lec.name} — ללא קבצים`;
+        } else {
+          opt.textContent = lec.name;
+        }
+        if (lec.id === selectedLectureId) opt.selected = true;
+        lectureSelect.appendChild(opt);
+      });
+
+      lectureSelect.disabled = !configured || isRunning;
+      refreshLecturesBtn.disabled = !configured || isRunning;
+      refreshLecturesBtn.classList.toggle('is-spinning', isScanRunning);
+
+      const selectedLecture = lectures.find(l => l.id === selectedLectureId);
+      if (selectedLecture) {
+        syncBtn.textContent = `סנכרני: ${selectedLecture.name}`;
+      } else {
+        syncBtn.textContent = 'סנכרני עכשיו';
+      }
+    }
+
     function populateSettingsUI() {
       renderCourseSelectors();
       autoOpenToggle.checked = settings.autoOpen;
@@ -1390,7 +1553,7 @@
       if (!rawMsg) return 'אירעה שגיאה בלתי צפויה במהלך הסנכרון.';
       const str = String(rawMsg);
       if (str.includes('503') || str.includes('UNAVAILABLE') || str.includes('high demand')) {
-        return 'השרת של Gemini עמוס זמנית (שגיאה 503). זו תקלה רגעית — נסי שוב בעוד כמה דקות.';
+        return 'השרתים של Gemini עמוסים כרגע (שגיאה 503) גם לאחר ניסיון במודלי הגיבוי. נסי שוב בעוד כמה דקות.';
       }
       if (str.includes('429') || str.includes('RESOURCE_EXHAUSTED')) {
         const retryMatch = str.match(/retry in\s+([0-9hms.]+)/i);
@@ -1498,15 +1661,20 @@
       // 2. Running or Dispatching
       if (isRunning) {
         statusCard.className = 'status-container is-running';
+        const isScan = isDispatching ? (dispatchMode === 'scan') : Boolean(statusData?.scan_only);
         const pct = isDispatching ? 5 : Math.max(0, Math.min(100, Number(statusData?.progress) || 0));
         const completed = isDispatching ? 0 : (Number(statusData?.completed_lectures) || 0);
         const total = isDispatching ? 0 : (Number(statusData?.total_lectures) || 0);
         const startRef = isDispatching ? dispatchStartedAt : statusData?.started_at;
 
+        const runningTitle = isDispatching
+          ? (isScan ? 'מפעילה רענון רשימה...' : 'מפעילה סנכרון בענן...')
+          : (isScan ? 'סורקת שיעורים בדרייב...' : 'מסנכרנת עכשיו...');
+
         statusCard.appendChild(el('div', { className: 'status-header-row' }, [
           el('div', { className: 'status-live-title' }, [
             el('span', { className: 'live-dot' }),
-            el('span', { text: isDispatching ? 'מפעילה סנכרון בענן...' : 'מסנכרנת עכשיו...' })
+            el('span', { text: runningTitle })
           ]),
           el('span', { id: 'liveTimer', className: 'timer-badge', text: formatElapsed(startRef) })
         ]));
@@ -1525,6 +1693,9 @@
           if (statusData?.current_file) {
             statusCard.appendChild(el('div', { className: 'status-detail-muted', text: `קובץ: ${statusData.current_file}` }));
           }
+          if (statusData?.message) {
+            statusCard.appendChild(el('div', { className: 'status-live-note', text: statusData.message }));
+          }
         }
 
         const fill = el('div', { className: 'progress-fill' });
@@ -1535,7 +1706,7 @@
           el('span', { className: 'progress-pct', text: `${pct}%` })
         ]));
 
-        const lecturesText = total > 0 ? `${completed} מתוך ${total} הרצאות` : '';
+        const lecturesText = (!isScan && total > 0) ? `${completed} מתוך ${total} הרצאות` : '';
         const updatedText = (!isDispatching && statusData?.updated_time_display)
           ? `עדכון אחרון ${statusData.updated_time_display}`
           : '';
@@ -1552,6 +1723,7 @@
       // 3. Success state
       if (statusData?.state === 'success') {
         statusCard.className = 'status-container is-clean';
+        const isScan = Boolean(statusData.scan_only);
         const completed = Number(statusData.completed_lectures) || 0;
         const total = Number(statusData.total_lectures) || 0;
         const folderUrl = isSafeDriveUrl(statusData.root_folder_url)
@@ -1572,13 +1744,17 @@
         const children = [
           el('div', { className: 'state-headline' }, [
             checkSvg,
-            el('span', { text: 'הסנכרון הסתיים בהצלחה' })
+            el('span', { text: isScan ? 'רשימת השיעורים עודכנה' : 'הסנכרון הסתיים בהצלחה' })
           ])
         ];
-        if (total > 0) {
+
+        if (statusData.message) {
+          children.push(el('p', { className: 'state-sub', text: statusData.message }));
+        } else if (!isScan && total > 0) {
           children.push(el('p', { className: 'state-sub', text: `${completed} מתוך ${total} הרצאות` }));
         }
-        if (folderUrl) {
+
+        if (!isScan && folderUrl) {
           children.push(el('a', {
             className: 'navy-btn',
             href: folderUrl,
@@ -1654,12 +1830,13 @@
       statusCard.className = 'status-container is-clean';
       statusCard.appendChild(el('div', { className: 'centered-state' }, [
         el('div', { className: 'state-headline', text: 'מוכנה לסנכרון' }),
-        el('p', { className: 'state-sub', text: 'בחרי קורס למעלה ולחצי על "סנכרני עכשיו" כדי להתחיל.' })
+        el('p', { className: 'state-sub', text: 'בחרי קורס ושיעור למעלה ולחצי על "סנכרני עכשיו" כדי להתחיל.' })
       ]));
     }
 
     function renderAll() {
       renderCourseSelectors();
+      renderLectureSelector();
       renderStatusCard();
       renderDriveLinks();
     }
@@ -1704,6 +1881,10 @@
 
         if (parsed.root_folder_id) {
           upsertCourse(parsed.root_folder_id, parsed.course_name, parsed.root_folder_url);
+          if (Array.isArray(parsed.available_lectures)) {
+            settings.lecturesByCourse[parsed.root_folder_id] = parsed.available_lectures;
+            saveSettings();
+          }
         }
 
         if (
@@ -1715,7 +1896,7 @@
         ) {
           lastAutoOpenedUpdatedAt = parsed.updated_at;
           triggeredInSession = false;
-          if (settings.autoOpen && isSafeDriveUrl(parsed.root_folder_url)) {
+          if (!parsed.scan_only && settings.autoOpen && isSafeDriveUrl(parsed.root_folder_url)) {
             const opened = window.open(parsed.root_folder_url, '_blank', 'noopener,noreferrer');
             popupBlocked = !opened || opened.closed || typeof opened.closed === 'undefined';
           }
@@ -1742,7 +1923,7 @@
       }
     }
 
-    async function triggerSync() {
+    async function triggerSync({ scanOnly = false } = {}) {
       if (!settings.token || !settings.repo) {
         showScreen('settings');
         showToast('יש להגדיר Token וריפוזיטורי לפני ההפעלה');
@@ -1755,6 +1936,7 @@
       popupBlocked = false;
       preDispatchUpdatedAt = statusData?.updated_at || null;
       isDispatching = true;
+      dispatchMode = scanOnly ? 'scan' : 'sync';
       dispatchStartedAt = Date.now();
       triggeredInSession = true;
       renderAll();
@@ -1773,7 +1955,9 @@
             body: JSON.stringify({
               ref: 'main',
               inputs: {
-                drive_root_folder_id: folderInput
+                drive_root_folder_id: folderInput,
+                target_lecture: scanOnly ? '' : (selectedLectureId || ''),
+                scan_only: scanOnly ? 'true' : 'false'
               }
             })
           }
@@ -1784,13 +1968,13 @@
           throw new Error(`שגיאה ${res.status}${errText ? ': ' + errText : ''}`);
         }
 
-        showToast('הסנכרון הופעל בענן');
+        showToast(scanOnly ? 'מרעננת את רשימת השיעורים...' : 'הסנכרון הופעל בענן');
         schedulePolling();
       } catch (err) {
         isDispatching = false;
         triggeredInSession = false;
         renderAll();
-        showToast('לא ניתן להפעיל סנכרון — בדקי את ה-Token והריפוזיטורי');
+        showToast('לא ניתן להפעיל את הפעולה — בדקי את ה-Token והריפוזיטורי');
         console.error(err);
       }
     }
@@ -1875,10 +2059,17 @@
     // Event Listeners
     openSettingsBtn.addEventListener('click', () => showScreen('settings'));
     backBtn.addEventListener('click', () => showScreen('main'));
-    syncBtn.addEventListener('click', triggerSync);
+    syncBtn.addEventListener('click', () => triggerSync({ scanOnly: false }));
+    refreshLecturesBtn.addEventListener('click', () => triggerSync({ scanOnly: true }));
+
+    lectureSelect.addEventListener('change', (e) => {
+      selectedLectureId = e.target.value;
+      renderLectureSelector();
+    });
 
     const onCourseChanged = (e) => {
       settings.activeCourseId = e.target.value;
+      selectedLectureId = '';
       saveSettings();
       renderAll();
     };
@@ -1900,6 +2091,7 @@
       const name = folderNameInput.value.trim() || 'תיקיית קורס';
       upsertCourse(folderId, name);
       settings.activeCourseId = folderId;
+      selectedLectureId = '';
       saveSettings();
       closeFolderModal();
       renderAll();
@@ -1911,7 +2103,9 @@
       if (!active) return;
       if (!confirm(`למחוק את "${active.name}" מרשימת הקורסים השמורים?`)) return;
       settings.courses = settings.courses.filter(c => c.folderId !== active.folderId);
+      delete settings.lecturesByCourse[active.folderId];
       settings.activeCourseId = settings.courses[0]?.folderId || '';
+      selectedLectureId = '';
       saveSettings();
       renderAll();
       showToast('הקורס הוסר מהרשימה');

@@ -1,0 +1,72 @@
+name: Deploy App to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "docs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build site with dynamic version
+        env:
+          APP_VERSION: "1.2.${{ github.run_number }}"
+        run: |
+          rm -rf _site
+          cp -r docs _site
+          python3 - <<'EOF'
+          import json, os, re
+          from pathlib import Path
+
+          ver = os.environ["APP_VERSION"]
+          print(f"Injecting deploy version: {ver}")
+
+          index_path = Path("_site/index.html")
+          sw_path = Path("_site/sw.js")
+          version_path = Path("_site/version.json")
+
+          html = index_path.read_text(encoding="utf-8")
+          html = re.sub(r"(const\s+APP_VERSION\s*=\s*')([^']+)(')", rf"\g<1>{ver}\g<3>", html, count=1)
+          html = re.sub(r'(id="appVersionLabel"[^>]*>גרסה\s*)([^<]+)(</span>)', rf"\g<1>{ver}\g<3>", html, count=1)
+          index_path.write_text(html, encoding="utf-8")
+
+          if sw_path.exists():
+              sw = sw_path.read_text(encoding="utf-8")
+              sw = re.sub(r"(const\s+CACHE_NAME\s*=\s*'course-sync-v)([^']+)(')", rf"\g<1>{ver}\g<3>", sw, count=1)
+              sw_path.write_text(sw, encoding="utf-8")
+
+          version_path.write_text(
+              json.dumps({"version": ver}, ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          EOF
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -56,6 +56,7 @@ HANDWRITING_CHUNK_PAGES = 2
 GEMINI_SLEEP_SECONDS = float(os.getenv("GEMINI_SLEEP_SECONDS", "5"))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "auto").strip() or "auto"
 GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "auto").strip() or "auto"
+MODEL_COOLDOWN_SECONDS = 180
 
 IMAGE_MIMES = {
     "image/jpeg",
@@ -148,6 +149,11 @@ class StatusReporter:
             "updated_lectures": 0,
             "progress": 0,
             "message": "",
+            "scan_only": False,
+            "target_lecture": "",
+            "available_lectures": [],
+            "fallback_used": False,
+            "fallback_files": [],
             "started_at": now.isoformat(timespec="seconds"),
             "updated_at": now.isoformat(timespec="seconds"),
             "updated_time_display": now.strftime("%H:%M"),
@@ -194,25 +200,29 @@ class StatusReporter:
 
 
 # ---------------------------------------------------------------------------
-# Gemini dynamic model discovery & fallback runner
+# Gemini dynamic model discovery & quality-aware fallback runner
 # ---------------------------------------------------------------------------
 
 def _strip_models_prefix(name: str) -> str:
     return name[7:] if name.startswith("models/") else name
 
 
-def _parse_flash_version(model_name: str) -> tuple[int, int, int, int] | None:
+def _parse_gemini_version(model_name: str) -> tuple[str, int, int, int, int] | None:
+    """מחזיר (tier, major, minor, is_stable, rev) עבור מודלי flash / flash-lite / pro."""
     m = re.match(
-        r"^gemini-(\d+)(?:\.(\d+))?-flash(-lite)?(-preview|-exp)?$",
+        r"^gemini-(\d+)(?:\.(\d+))?-(flash|pro)(-lite)?(?:-(preview|exp)(?:-[\d-]+)?|-(\d{3}))?$",
         model_name,
     )
     if not m:
         return None
     major = int(m.group(1))
     minor = int(m.group(2) or 0)
-    is_regular_flash = 1 if not m.group(3) else 0
-    is_stable = 1 if not m.group(4) else 0
-    return (major, minor, is_stable, is_regular_flash)
+    family = m.group(3)
+    is_lite = bool(m.group(4))
+    is_stable = 0 if m.group(5) else 1
+    rev = int(m.group(6) or 0)
+    tier = "flash-lite" if (family == "flash" and is_lite) else family
+    return (tier, major, minor, is_stable, rev)
 
 
 def list_available_text_models(client: genai.Client) -> list[str]:
@@ -233,35 +243,76 @@ def list_available_text_models(client: genai.Client) -> list[str]:
         log.warning("לא ניתן היה לשלוף את רשימת המודלים מה-API (%s); משתמש בגיבוי.", e)
         available = [
             "gemini-flash-latest",
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
             "gemini-flash-lite-latest",
-            "gemini-3.5-flash-lite",
         ]
     return available
 
 
-def rank_candidate_models(available: list[str], preferred: str = "auto") -> list[str]:
+def rank_candidate_models(
+    available: list[str],
+    preferred: str = "auto",
+    allow_lite: bool = True,
+    allow_pro: bool = False,
+) -> list[str]:
+    """
+    מדרג מודלים לפי איכות:
+    1. מודל מועדף שהוגדר מפורשות (אם קיים).
+    2. gemini-flash-latest.
+    3. דגמי Flash מלאים לפי גרסה (יציבים לפני preview, חדשים לפני ישנים).
+    4. אם allow_pro=True (עבור כתב יד): דגמי Pro.
+    5. אם allow_lite=True (עבור מאמרים/מצגות): flash-lite כמוצא אחרון בלבד.
+    """
     avail_set = set(available)
     ranked: list[str] = []
 
+    def add_unique(name: str) -> None:
+        if name and name not in ranked:
+            ranked.append(name)
+
     if preferred and preferred.lower() != "auto":
-        ranked.append(_strip_models_prefix(preferred))
+        add_unique(_strip_models_prefix(preferred))
 
-    for alias in ("gemini-flash-latest", "gemini-flash-lite-latest"):
-        if alias in avail_set and alias not in ranked:
-            ranked.append(alias)
+    if "gemini-flash-latest" in avail_set:
+        add_unique("gemini-flash-latest")
 
-    versioned = []
+    by_tier: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {
+        "flash": [],
+        "pro": [],
+        "flash-lite": [],
+    }
     for name in available:
         if name in ranked:
             continue
-        score = _parse_flash_version(name)
-        if score is not None:
-            versioned.append((score, name))
-    versioned.sort(key=lambda x: x[0], reverse=True)
-    ranked.extend(name for _, name in versioned)
+        parsed = _parse_gemini_version(name)
+        if parsed is None:
+            continue
+        tier, major, minor, is_stable, rev = parsed
+        by_tier[tier].append(((major, minor, is_stable, rev), name))
+
+    for tier_list in by_tier.values():
+        tier_list.sort(key=lambda x: x[0], reverse=True)
+
+    for _, name in by_tier["flash"]:
+        add_unique(name)
+
+    if allow_pro:
+        if "gemini-pro-latest" in avail_set:
+            add_unique("gemini-pro-latest")
+        for _, name in by_tier["pro"]:
+            add_unique(name)
+
+    if allow_lite:
+        if "gemini-flash-lite-latest" in avail_set:
+            add_unique("gemini-flash-lite-latest")
+        for _, name in by_tier["flash-lite"]:
+            add_unique(name)
 
     if not ranked:
-        ranked = ["gemini-flash-latest", "gemini-flash-lite-latest"]
+        ranked = ["gemini-flash-latest", "gemini-2.5-flash"]
+        if allow_lite:
+            ranked.append("gemini-flash-lite-latest")
 
     return ranked
 
@@ -290,57 +341,82 @@ class GeminiRunner:
     ):
         self.client = client
         self.candidates = candidates
-        self.active_idx = 0
         self.label = label
-        self.thinking_budget_supported = True
         self.status_callback = status_callback
-        backups = ", ".join(self.candidates[1:5]) or "אין"
-        log.info("מודל Gemini (%s): %s (גיבויים: %s)", label, self.current_model, backups)
+        self.disabled_models: set[str] = set()
+        self.model_cooldown_until: dict[str, float] = {}
+        self.thinking_budget_supported: dict[str, bool] = {}
+        self.file_models_used: list[str] = []
+        self.file_used_fallback: bool = False
+        backups = ", ".join(self.candidates[1:6]) or "אין"
+        log.info("מודל Gemini (%s): %s (גיבויים: %s)", label, self.candidates[0], backups)
 
-    @property
-    def current_model(self) -> str:
-        return self.candidates[self.active_idx]
+    def reset_file_tracking(self) -> None:
+        self.file_models_used = []
+        self.file_used_fallback = False
 
-    def _build_config(self, disable_thinking: bool) -> types.GenerateContentConfig:
-        if disable_thinking and self.thinking_budget_supported:
+    def _record_model_use(self, model_name: str) -> None:
+        if model_name not in self.file_models_used:
+            self.file_models_used.append(model_name)
+        if model_name != self.candidates[0]:
+            self.file_used_fallback = True
+
+    def _build_config(self, model_name: str, disable_thinking: bool) -> types.GenerateContentConfig:
+        if disable_thinking and self.thinking_budget_supported.get(model_name, True):
             try:
                 return types.GenerateContentConfig(
                     temperature=0.0,
                     thinking_config=types.ThinkingConfig(thinking_budget=0),
                 )
             except Exception:
-                self.thinking_budget_supported = False
+                self.thinking_budget_supported[model_name] = False
         return types.GenerateContentConfig(temperature=0.0)
 
     def generate(
         self,
         contents: list,
-        max_retries: int = 5,
+        max_retries: int = 2,
         disable_thinking: bool = False,
     ) -> str:
-        while self.active_idx < len(self.candidates):
-            model_name = self.current_model
-            for attempt in range(1, max_retries + 1):
+        now = time.monotonic()
+        non_disabled = [m for m in self.candidates if m not in self.disabled_models]
+        ready = [m for m in non_disabled if self.model_cooldown_until.get(m, 0.0) <= now]
+        ordered_to_try = ready + [m for m in non_disabled if m not in ready]
+
+        last_error: Exception | None = None
+
+        for idx, model_name in enumerate(ordered_to_try):
+            attempt = 0
+            while attempt < max_retries:
+                attempt += 1
                 try:
                     response = self.client.models.generate_content(
                         model=model_name,
                         contents=contents,
-                        config=self._build_config(disable_thinking),
+                        config=self._build_config(model_name, disable_thinking),
                     )
+                    self.model_cooldown_until.pop(model_name, None)
+                    self._record_model_use(model_name)
+                    if model_name != self.candidates[0]:
+                        log.info("  [גיבוי %s] מנה עובדה בהצלחה באמצעות %s", self.label, model_name)
                     time.sleep(GEMINI_SLEEP_SECONDS)
                     return _extract_response_text(response)
                 except Exception as e:
+                    last_error = e
                     msg = str(e)
+                    msg_lower = msg.lower()
+
                     if (
                         disable_thinking
-                        and self.thinking_budget_supported
-                        and any(k in msg.lower() for k in ("thinking", "budget", "invalid_argument"))
+                        and self.thinking_budget_supported.get(model_name, True)
+                        and any(k in msg_lower for k in ("thinking", "budget", "invalid_argument"))
                     ):
                         log.info(
                             "המודל %s אינו תומך ב-thinking_budget=0; ממשיך במצב רגיל.",
                             model_name,
                         )
-                        self.thinking_budget_supported = False
+                        self.thinking_budget_supported[model_name] = False
+                        attempt -= 1
                         continue
 
                     is_model_unavailable = any(
@@ -354,37 +430,59 @@ class GeminiRunner:
                             "limit: 0",
                         )
                     )
-                    if is_model_unavailable and self.active_idx + 1 < len(self.candidates):
-                        next_model = self.candidates[self.active_idx + 1]
-                        log.warning(
-                            "המודל %s אינו זמין — עובר אוטומטית למודל הבא: %s",
-                            model_name,
-                            next_model,
-                        )
-                        self.active_idx += 1
-                        self.thinking_budget_supported = True
-                        break
+                    if is_model_unavailable:
+                        self.disabled_models.add(model_name)
+                        if idx + 1 < len(ordered_to_try):
+                            next_model = ordered_to_try[idx + 1]
+                            log.warning(
+                                "המודל %s אינו זמין — עובר אוטומטית למודל הבא: %s",
+                                model_name,
+                                next_model,
+                            )
+                            break
+                        raise
 
                     is_transient = any(
                         k in msg
-                        for k in ("429", "RESOURCE_EXHAUSTED", "503", "500", "UNAVAILABLE")
-                    )
-                    if is_transient and attempt < max_retries:
-                        wait = 15 * attempt
-                        log.warning(
-                            "מגבלת קצב / שגיאה זמנית מ-%s (ניסיון %d/%d). ממתין %d שניות...",
-                            model_name,
-                            attempt,
-                            max_retries,
-                            wait,
-                        )
-                        if self.status_callback:
-                            self.status_callback(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
-                        time.sleep(wait)
-                    else:
+                        for k in ("429", "RESOURCE_EXHAUSTED", "503", "500", "504", "UNAVAILABLE")
+                    ) or any(k in msg_lower for k in ("high demand", "overloaded"))
+
+                    if is_transient:
+                        if attempt < max_retries:
+                            wait = 15 * attempt
+                            log.warning(
+                                "עומס / מגבלת קצב ב-%s (ניסיון %d/%d). ממתין %d שניות...",
+                                model_name,
+                                attempt,
+                                max_retries,
+                                wait,
+                            )
+                            if self.status_callback:
+                                self.status_callback(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
+                            time.sleep(wait)
+                            continue
+
+                        self.model_cooldown_until[model_name] = time.monotonic() + MODEL_COOLDOWN_SECONDS
+                        if idx + 1 < len(ordered_to_try):
+                            next_model = ordered_to_try[idx + 1]
+                            log.warning(
+                                "המודל %s עמוס גם אחרי %d ניסיונות — עובר זמנית למודל גיבוי: %s (צינון %d שניות)",
+                                model_name,
+                                max_retries,
+                                next_model,
+                                MODEL_COOLDOWN_SECONDS,
+                            )
+                            if self.status_callback:
+                                self.status_callback(
+                                    f"עומס ב-{model_name}, עוברת זמנית למודל גיבוי ({next_model})..."
+                                )
+                            break
                         raise
-            else:
-                break
+
+                    raise
+
+        if last_error is not None:
+            raise last_error
         raise RuntimeError(f"כל מודלי Gemini ({self.label}) נכשלו.")
 
 
@@ -538,6 +636,81 @@ def list_lecture_files_recursive(
             item["display_path"] = display_path
             results.append(item)
     return sorted(results, key=lambda x: natural_sort_key(x["display_path"]))
+
+
+def is_supported_file(file_meta: dict) -> bool:
+    mime = file_meta["mimeType"]
+    name_lower = file_meta["display_path"].lower()
+    return (
+        mime in ("application/pdf", GSLIDES_MIME, GDOC_MIME, "text/plain")
+        or mime in IMAGE_MIMES
+        or name_lower.endswith((".txt", ".md"))
+    )
+
+
+def inspect_lecture_sync_status(
+    service, folder: dict, state: dict
+) -> tuple[dict, list[dict]]:
+    """בודק במהירות אילו קבצים קיימים בהרצאה והאם היא ממתינה לעדכון (ללא קריאות ל-Gemini)."""
+    folder_id = folder["id"]
+    folder_name = folder["name"]
+    doc_title = format_doc_title(folder_name)
+    folder_state = state["folders"].get(folder_id) or {}
+
+    excluded_ids = set()
+    if folder_state.get("maxstudy_pdf_id"):
+        excluded_ids.add(folder_state["maxstudy_pdf_id"])
+
+    current_files = list_lecture_files_recursive(
+        service, folder_id, excluded_ids=excluded_ids
+    )
+    supported_files = [f for f in current_files if is_supported_file(f)]
+    current_ids = {f["id"] for f in current_files}
+    cached_files = folder_state.get("files") or {}
+
+    if not supported_files:
+        needs_sync = False
+    else:
+        folder_changed = (
+            folder_state.get("output_schema_version") != OUTPUT_SCHEMA_VERSION
+            or any(old_id not in current_ids for old_id in cached_files)
+        )
+        if not folder_changed:
+            for f in supported_files:
+                fid = f["id"]
+                sig = f.get("md5Checksum") or f.get("modifiedTime")
+                prev = cached_files.get(fid)
+                category = classify_file(f["display_path"], f["mimeType"])
+                from_maxstudy = is_maxstudy_source(f["display_path"])
+                if not (
+                    prev
+                    and prev.get("signature") == sig
+                    and prev.get("cache_file_id")
+                    and prev.get("category") == category
+                    and prev.get("is_maxstudy") == from_maxstudy
+                    and prev.get("extraction_version") == EXTRACTION_VERSION
+                ):
+                    folder_changed = True
+                    break
+
+        has_non_maxstudy = any(
+            not is_maxstudy_source(f["display_path"]) for f in supported_files
+        )
+        needs_nlm = folder_changed or not folder_state.get("doc_id")
+        needs_maxstudy = has_non_maxstudy and (
+            folder_changed or not folder_state.get("maxstudy_pdf_id")
+        )
+        needs_sync = needs_nlm or needs_maxstudy
+
+    info = {
+        "id": folder_id,
+        "name": folder_name,
+        "doc_title": doc_title,
+        "file_count": len(supported_files),
+        "needs_sync": needs_sync,
+        "synced": bool(supported_files and not needs_sync and folder_state.get("doc_id")),
+    }
+    return info, current_files
 
 
 def get_or_create_folder(service, parent_id: str, name: str) -> str:
@@ -848,17 +1021,13 @@ def strip_bidi_controls(text: str) -> str:
 
 def clean_ocr_footnotes(text: str) -> str:
     """ממיר הפניות הערות שוליים בפורמט LaTeX (כמו $^{20}$, $^5$$^2$, ^26) ל-[20], ומונע שבירת מספור הערות ב-Markdown."""
-    # צירופים צמודים כמו $^5$$^2$ -> [52]
     text = re.sub(
         r"(?:\$\^\{?\d+\}?\$){2,}",
         lambda m: "[" + "".join(re.findall(r"\d+", m.group(0))) + "]",
         text,
     )
-    # הפניה בודדת כמו $^{20}$ או $^3$ -> [20] / [3]
     text = re.sub(r"\$\^\{?(\d+)\}?\$", r"[\1]", text)
-    # הפניה עם ^ ללא דולרים כמו ^26 -> [26]
     text = re.sub(r"(?<!\w)\^(\d{1,3})(?!\w)", r"[\1]", text)
-    # שורות הערת שוליים שמתחילות במספר דו/תלת-ספרתי עם נקודה (כמו "54. ...") — מניעת המרה ל-"1." ב-Markdown
     text = re.sub(r"(?m)^(\d{2,3})\.\s+", r"[\1] ", text)
     return text
 
@@ -1506,10 +1675,15 @@ def group_entries_by_section(
 # ---------------------------------------------------------------------------
 
 def run_sync():
+    target_lecture = os.getenv("TARGET_LECTURE", "").strip()
+    scan_only = os.getenv("SCAN_ONLY", "").strip().lower() in ("1", "true", "yes")
+
     reporter = StatusReporter()
     reporter.update(
         state="running",
-        stage="מתחילה סנכרון...",
+        scan_only=scan_only,
+        target_lecture=target_lecture,
+        stage="מרעננת רשימת שיעורים..." if scan_only else "מתחילה סנכרון...",
         message="מתחברת ל-Google Drive ובודקת את תיקיית הקורס...",
         progress=2,
     )
@@ -1519,7 +1693,7 @@ def run_sync():
         gemini_api_key = os.getenv("GEMINI_API_KEY", "").strip()
 
         root_folder_id = extract_drive_folder_id(raw_root_folder)
-        if not gemini_api_key:
+        if not scan_only and not gemini_api_key:
             raise ValueError("חסר GEMINI_API_KEY.")
 
         service = get_drive_service()
@@ -1537,9 +1711,78 @@ def run_sync():
             root_folder_url=root_folder_url,
             output_folder_url=output_folder_url,
             stage="סורקת את תיקיות ההרצאה...",
-            message=f"מתחילה סנכרון עבור {course_name}",
+            message=f"בודקת אילו שיעורים קיימים ב-{course_name}...",
             progress=5,
         )
+
+        all_lecture_folders = [
+            f
+            for f in list_children(service, root_folder_id, only_folders=True)
+            if not f["name"].startswith("_")
+        ]
+        all_lecture_folders.sort(key=lambda x: natural_sort_key(x["name"]))
+
+        available_lectures: list[dict] = []
+        prefetched_files: dict[str, list[dict]] = {}
+        for folder in all_lecture_folders:
+            info, files_list = inspect_lecture_sync_status(service, folder, state)
+            available_lectures.append(info)
+            prefetched_files[folder["id"]] = files_list
+
+        lecture_info_by_id = {item["id"]: item for item in available_lectures}
+        pending_count = sum(1 for item in available_lectures if item["needs_sync"])
+
+        if scan_only:
+            if not available_lectures:
+                scan_msg = "לא נמצאו תיקיות שיעור בתיקיית הקורס."
+            elif pending_count == 0:
+                scan_msg = f"נמצאו {len(available_lectures)} שיעורים — הכל מעודכן."
+            elif pending_count == 1:
+                scan_msg = f"נמצאו {len(available_lectures)} שיעורים — שיעור אחד ממתין לעדכון."
+            else:
+                scan_msg = f"נמצאו {len(available_lectures)} שיעורים — {pending_count} ממתינים לעדכון."
+
+            reporter.update(
+                state="success",
+                scan_only=True,
+                stage="רשימת השיעורים עודכנה",
+                current_lecture="",
+                current_file="",
+                available_lectures=available_lectures,
+                completed_lectures=len(available_lectures),
+                total_lectures=len(available_lectures),
+                updated_lectures=0,
+                progress=100,
+                message=scan_msg,
+            )
+            log.info("סריקת רשימת שיעורים הושלמה. %s", scan_msg)
+            return
+
+        if target_lecture:
+            wanted = [x.strip() for x in target_lecture.split(",") if x.strip()]
+            wanted_lower = {w.lower() for w in wanted}
+            exact_matches = [
+                f
+                for f in all_lecture_folders
+                if f["id"] in wanted or f["name"].strip().lower() in wanted_lower
+            ]
+            if exact_matches:
+                lecture_folders = exact_matches
+            else:
+                lecture_folders = [
+                    f
+                    for f in all_lecture_folders
+                    if any(w in f["name"].lower() for w in wanted_lower)
+                ]
+            if not lecture_folders:
+                raise ValueError(f"לא נמצא שיעור התואם לבחירה: {target_lecture}")
+            log.info(
+                "סנכרון ממוקד לפי בחירה (%s): %s",
+                target_lecture,
+                ", ".join(f["name"] for f in lecture_folders),
+            )
+        else:
+            lecture_folders = all_lecture_folders
 
         client = genai.Client(api_key=gemini_api_key)
         on_wait = lambda wait_msg: reporter.update(message=wait_msg)
@@ -1547,30 +1790,36 @@ def run_sync():
         available_models = list_available_text_models(client)
         flash_runner = GeminiRunner(
             client,
-            rank_candidate_models(available_models, preferred=GEMINI_MODEL),
+            rank_candidate_models(
+                available_models,
+                preferred=GEMINI_MODEL,
+                allow_lite=True,
+                allow_pro=False,
+            ),
             label="כללי",
             status_callback=on_wait,
         )
-        if GEMINI_HANDWRITING_MODEL.lower() != "auto" and GEMINI_HANDWRITING_MODEL != GEMINI_MODEL:
-            handwriting_runner = GeminiRunner(
-                client,
-                rank_candidate_models(available_models, preferred=GEMINI_HANDWRITING_MODEL),
-                label="כתב יד",
-                status_callback=on_wait,
-            )
-        else:
-            handwriting_runner = flash_runner
-
-        lecture_folders = [
-            f
-            for f in list_children(service, root_folder_id, only_folders=True)
-            if not f["name"].startswith("_")
-        ]
-        lecture_folders.sort(key=lambda x: natural_sort_key(x["name"]))
+        hw_preferred = (
+            GEMINI_HANDWRITING_MODEL
+            if GEMINI_HANDWRITING_MODEL.lower() != "auto"
+            else GEMINI_MODEL
+        )
+        handwriting_runner = GeminiRunner(
+            client,
+            rank_candidate_models(
+                available_models,
+                preferred=hw_preferred,
+                allow_lite=False,
+                allow_pro=True,
+            ),
+            label="כתב יד",
+            status_callback=on_wait,
+        )
 
         total_lectures = len(lecture_folders)
         updated_lectures = 0
-        log.info("קורס: %s | נמצאו %d תיקיות הרצאה לעיבוד.", course_name, total_lectures)
+        fallback_files: list[str] = []
+        log.info("קורס: %s | נבחרו %d תיקיות הרצאה לעיבוד.", course_name, total_lectures)
 
         def calc_progress(lec_idx: int, frac: float = 0.0) -> int:
             if total_lectures == 0:
@@ -1578,9 +1827,14 @@ def run_sync():
             return min(99, max(5, int(((lec_idx + frac) / total_lectures) * 100)))
 
         reporter.update(
+            available_lectures=available_lectures,
             total_lectures=total_lectures,
             completed_lectures=0,
-            stage=f"נמצאו {total_lectures} תיקיות הרצאה",
+            stage=(
+                f"מתחילה סנכרון עבור {lecture_folders[0]['name']}"
+                if target_lecture and total_lectures == 1
+                else f"נמצאו {total_lectures} תיקיות הרצאה"
+            ),
             message="",
             progress=calc_progress(0, 0.0),
         )
@@ -1612,13 +1866,15 @@ def run_sync():
             )
             folder_state["doc_title"] = doc_title
 
-            excluded_ids = set()
-            if folder_state.get("maxstudy_pdf_id"):
-                excluded_ids.add(folder_state["maxstudy_pdf_id"])
+            current_files = prefetched_files.get(folder_id)
+            if current_files is None:
+                excluded_ids = set()
+                if folder_state.get("maxstudy_pdf_id"):
+                    excluded_ids.add(folder_state["maxstudy_pdf_id"])
+                current_files = list_lecture_files_recursive(
+                    service, folder_id, excluded_ids=excluded_ids
+                )
 
-            current_files = list_lecture_files_recursive(
-                service, folder_id, excluded_ids=excluded_ids
-            )
             current_ids = {f["id"] for f in current_files}
             cached_files = folder_state["files"]
 
@@ -1661,12 +1917,26 @@ def run_sync():
                     progress=calc_progress(lec_idx, 0.1 + 0.6 * (f_idx / num_files)),
                 )
 
+                flash_runner.reset_file_tracking()
+                handwriting_runner.reset_file_tracking()
+
                 log.info("[%s] מעבד קובץ: %s", folder_name, f["display_path"])
                 extracted, extra_meta = extract_file_content(
                     service, flash_runner, handwriting_runner, f, category
                 )
                 if extracted is None:
                     continue
+
+                models_used = list(
+                    dict.fromkeys(
+                        flash_runner.file_models_used + handwriting_runner.file_models_used
+                    )
+                )
+                used_fallback = (
+                    flash_runner.file_used_fallback or handwriting_runner.file_used_fallback
+                )
+                if used_fallback:
+                    fallback_files.append(f"{folder_name} / {short_file_name} ({', '.join(models_used)})")
 
                 cache_file_id = upsert_text_file(
                     service,
@@ -1684,6 +1954,8 @@ def run_sync():
                     "is_maxstudy": from_maxstudy,
                     "cache_file_id": cache_file_id,
                     "extraction_version": EXTRACTION_VERSION,
+                    "models_used": models_used,
+                    "used_fallback": used_fallback,
                 }
                 entry_data.update(extra_meta)
                 cached_files[fid] = entry_data
@@ -1692,7 +1964,10 @@ def run_sync():
 
             if not cached_files:
                 log.info("[%s] אין קבצים נתמכים בתיקייה, מדלג.", folder_name)
+                if folder_id in lecture_info_by_id:
+                    lecture_info_by_id[folder_id]["needs_sync"] = False
                 reporter.update(
+                    available_lectures=available_lectures,
                     completed_lectures=lec_idx + 1,
                     progress=calc_progress(lec_idx + 1, 0.0),
                 )
@@ -1725,7 +2000,11 @@ def run_sync():
 
             if not needs_nlm and not needs_maxstudy:
                 log.info("[%s] ללא שינויים — שני הפלטים מעודכנים.", folder_name)
+                if folder_id in lecture_info_by_id:
+                    lecture_info_by_id[folder_id]["needs_sync"] = False
+                    lecture_info_by_id[folder_id]["synced"] = True
                 reporter.update(
+                    available_lectures=available_lectures,
                     completed_lectures=lec_idx + 1,
                     progress=calc_progress(lec_idx + 1, 0.0),
                 )
@@ -1794,7 +2073,12 @@ def run_sync():
             updated_lectures += 1
             log.info("[%s] הושלם בהצלחה!", folder_name)
 
+            if folder_id in lecture_info_by_id:
+                lecture_info_by_id[folder_id]["needs_sync"] = False
+                lecture_info_by_id[folder_id]["synced"] = True
+
             reporter.update(
+                available_lectures=available_lectures,
                 completed_lectures=lec_idx + 1,
                 updated_lectures=updated_lectures,
                 progress=calc_progress(lec_idx + 1, 0.0),
@@ -1802,6 +2086,12 @@ def run_sync():
 
         if total_lectures == 0:
             summary_msg = "לא נמצאו תיקיות הרצאה לסנכרון בתיקייה הראשית."
+        elif target_lecture and total_lectures == 1:
+            chosen_name = lecture_folders[0]["name"]
+            if updated_lectures == 0:
+                summary_msg = f"השיעור '{chosen_name}' כבר מעודכן — לא נמצאו שינויים."
+            else:
+                summary_msg = f"השיעור '{chosen_name}' עודכן בהצלחה."
         elif updated_lectures == 0:
             summary_msg = "הכל כבר מעודכן — לא נמצאו קבצים חדשים או שינויים."
         elif updated_lectures == 1:
@@ -1809,14 +2099,25 @@ def run_sync():
         else:
             summary_msg = f"הסנכרון הסתיים בהצלחה — עודכנו {updated_lectures} הרצאות."
 
+        if fallback_files:
+            if len(fallback_files) == 1:
+                summary_msg += " (קובץ אחד עובד באמצעות מודל גיבוי עקב עומס זמני)."
+            else:
+                summary_msg += f" ({len(fallback_files)} קבצים עובדו באמצעות מודל גיבוי עקב עומס זמני)."
+            log.info("קבצים שעובדו במודל גיבוי: %s", "; ".join(fallback_files))
+
         reporter.update(
             state="success",
+            scan_only=False,
             stage="הסנכרון הסתיים בהצלחה",
             current_lecture="",
             current_file="",
+            available_lectures=available_lectures,
             completed_lectures=total_lectures,
             total_lectures=total_lectures,
             updated_lectures=updated_lectures,
+            fallback_used=bool(fallback_files),
+            fallback_files=fallback_files,
             progress=100,
             message=summary_msg,
         )
