@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import html
+import http.client
 import io
 import json
 import logging
@@ -471,10 +472,27 @@ class GeminiRunner:
                             ) from last_transient_error
                         raise
 
-                    is_transient = any(
-                        k in msg
-                        for k in ("429", "RESOURCE_EXHAUSTED", "503", "500", "504", "UNAVAILABLE")
-                    ) or any(k in msg_lower for k in ("high demand", "overloaded"))
+                    is_transient = (
+                        isinstance(
+                            e,
+                            (BrokenPipeError, ConnectionError, TimeoutError, http.client.HTTPException),
+                        )
+                        or any(
+                            k in msg
+                            for k in ("429", "RESOURCE_EXHAUSTED", "503", "500", "504", "UNAVAILABLE")
+                        )
+                        or any(
+                            k in msg_lower
+                            for k in (
+                                "high demand",
+                                "overloaded",
+                                "broken pipe",
+                                "connection reset",
+                                "connection aborted",
+                                "remoteprotocolerror",
+                            )
+                        )
+                    )
 
                     if is_transient:
                         last_transient_error = e
@@ -561,17 +579,79 @@ def extract_drive_folder_id(raw_value: str) -> str:
     )
 
 
+def _reset_drive_connections(service) -> None:
+    """סוגר ומנקה חיבורי keep-alive ישנים/מנותקים בתוך httplib2 (כולל מעטפת AuthorizedHttp)."""
+    seen: set[int] = set()
+    curr = getattr(service, "_http", None)
+    while curr is not None and id(curr) not in seen:
+        seen.add(id(curr))
+        conns = getattr(curr, "connections", None)
+        if isinstance(conns, dict):
+            for conn in list(conns.values()):
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            conns.clear()
+        curr = getattr(curr, "http", None)
+
+
+def _drive_call_with_retry(service, fn: Callable, action_name: str, max_attempts: int = 4):
+    """מריץ פעולת Google Drive עם איפוס חיבור אוטומטי וניסיון חוזר במקרה של Broken pipe או שגיאת רשת זמנית."""
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except HttpError as e:
+            status = getattr(e.resp, "status", None)
+            if status in (429, 500, 502, 503, 504) and attempt < max_attempts:
+                wait = 2 * attempt
+                log.warning(
+                    "שגיאה זמנית מ-Google Drive (%s) בזמן %s — מאפס חיבור ומנסה שוב (%d/%d) בעוד %d שניות...",
+                    status,
+                    action_name,
+                    attempt,
+                    max_attempts,
+                    wait,
+                )
+                _reset_drive_connections(service)
+                time.sleep(wait)
+                continue
+            raise
+        except (
+            BrokenPipeError,
+            ConnectionError,
+            TimeoutError,
+            http.client.HTTPException,
+            OSError,
+        ) as e:
+            if attempt >= max_attempts:
+                raise
+            wait = 2 * attempt
+            log.warning(
+                "חיבור Google Drive נותק בזמן %s (%s) — מאפס חיבור ומנסה שוב (%d/%d) בעוד %d שניות...",
+                action_name,
+                e,
+                attempt,
+                max_attempts,
+                wait,
+            )
+            _reset_drive_connections(service)
+            time.sleep(wait)
+
+
 def verify_root_folder(service, root_folder_id: str) -> str:
     """מאמת שהתיקייה הראשית נגישה ובעלת הרשאת עריכה, ומחזיר את שם הקורס."""
     try:
-        meta = (
-            service.files()
+        meta = _drive_call_with_retry(
+            service,
+            lambda: service.files()
             .get(
                 fileId=root_folder_id,
                 fields="id, name, mimeType, trashed, capabilities(canAddChildren, canEdit)",
                 supportsAllDrives=True,
             )
-            .execute()
+            .execute(),
+            "אימות תיקיית הקורס",
         )
     except HttpError as e:
         status = getattr(e.resp, "status", None)
@@ -625,17 +705,19 @@ def list_children(service, folder_id: str, only_folders: bool = False):
     items = []
     page_token = None
     while True:
-        resp = (
-            service.files()
+        resp = _drive_call_with_retry(
+            service,
+            lambda pt=page_token: service.files()
             .list(
                 q=q,
                 fields="nextPageToken, files(id, name, mimeType, md5Checksum, modifiedTime)",
                 pageSize=100,
-                pageToken=page_token,
+                pageToken=pt,
                 supportsAllDrives=True,
                 includeItemsFromAllDrives=True,
             )
-            .execute()
+            .execute(),
+            "קריאת תוכן תיקייה",
         )
         items.extend(resp.get("files", []))
         page_token = resp.get("nextPageToken")
@@ -756,51 +838,61 @@ def get_or_create_folder(service, parent_id: str, name: str) -> str:
         f"'{parent_id}' in parents and name = '{safe_name}' "
         f"and mimeType = '{FOLDER_MIME}' and trashed = false"
     )
-    resp = (
-        service.files()
-        .list(
-            q=q,
-            fields="files(id, name)",
-            supportsAllDrives=True,
-            includeItemsFromAllDrives=True,
-        )
-        .execute()
-    )
-    files = resp.get("files", [])
-    if files:
-        return files[0]["id"]
 
-    created = (
-        service.files()
-        .create(
-            body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
-            fields="id",
-            supportsAllDrives=True,
+    def _run() -> str:
+        resp = (
+            service.files()
+            .list(
+                q=q,
+                fields="files(id, name)",
+                supportsAllDrives=True,
+                includeItemsFromAllDrives=True,
+            )
+            .execute()
         )
-        .execute()
-    )
-    log.info("נוצרה תיקייה חדשה בדרייב: %s", name)
-    return created["id"]
+        files = resp.get("files", [])
+        if files:
+            return files[0]["id"]
+
+        created = (
+            service.files()
+            .create(
+                body={"name": name, "mimeType": FOLDER_MIME, "parents": [parent_id]},
+                fields="id",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        log.info("נוצרה תיקייה חדשה בדרייב: %s", name)
+        return created["id"]
+
+    return _drive_call_with_retry(service, _run, f"איתור/יצירת תיקייה {name}")
 
 
 def download_bytes(service, file_id: str) -> bytes:
-    request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
-    buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-    return buf.getvalue()
+    def _run() -> bytes:
+        request = service.files().get_media(fileId=file_id, supportsAllDrives=True)
+        buf = io.BytesIO()
+        downloader = MediaIoBaseDownload(buf, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        return buf.getvalue()
+
+    return _drive_call_with_retry(service, _run, "הורדת קובץ מ-Drive")
 
 
 def export_bytes(service, file_id: str, mime_type: str) -> bytes:
-    request = service.files().export_media(fileId=file_id, mimeType=mime_type)
-    buf = io.BytesIO()
-    downloader = MediaIoBaseDownload(buf, request)
-    done = False
-    while not done:
-        _, done = downloader.next_chunk()
-    return buf.getvalue()
+    def _run() -> bytes:
+        request = service.files().export_media(fileId=file_id, mimeType=mime_type)
+        buf = io.BytesIO()
+        downloader = MediaIoBaseDownload(buf, request)
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
+        return buf.getvalue()
+
+    return _drive_call_with_retry(service, _run, f"ייצוא קובץ מ-Drive ({mime_type})")
 
 
 def upsert_bytes_file(
@@ -811,49 +903,53 @@ def upsert_bytes_file(
     mimetype: str,
     file_id: str | None = None,
 ) -> str:
-    media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mimetype, resumable=True)
-    if file_id:
-        try:
+    def _run() -> str:
+        if file_id:
+            try:
+                media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mimetype, resumable=True)
+                service.files().update(
+                    fileId=file_id,
+                    body={"name": name},
+                    media_body=media,
+                    supportsAllDrives=True,
+                ).execute()
+                return file_id
+            except HttpError as e:
+                if e.resp.status != 404:
+                    raise
+
+        safe_name = escape_drive_query(name)
+        q = f"'{parent_id}' in parents and name = '{safe_name}' and trashed = false"
+        existing = (
+            service.files()
+            .list(q=q, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True)
+            .execute()
+            .get("files", [])
+        )
+        media = MediaIoBaseUpload(io.BytesIO(data), mimetype=mimetype, resumable=True)
+        if existing:
+            existing_id = existing[0]["id"]
             service.files().update(
-                fileId=file_id,
+                fileId=existing_id,
                 body={"name": name},
                 media_body=media,
                 supportsAllDrives=True,
             ).execute()
-            return file_id
-        except HttpError as e:
-            if e.resp.status != 404:
-                raise
+            return existing_id
 
-    safe_name = escape_drive_query(name)
-    q = f"'{parent_id}' in parents and name = '{safe_name}' and trashed = false"
-    existing = (
-        service.files()
-        .list(q=q, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True)
-        .execute()
-        .get("files", [])
-    )
-    if existing:
-        existing_id = existing[0]["id"]
-        service.files().update(
-            fileId=existing_id,
-            body={"name": name},
-            media_body=media,
-            supportsAllDrives=True,
-        ).execute()
-        return existing_id
-
-    created = (
-        service.files()
-        .create(
-            body={"name": name, "parents": [parent_id]},
-            media_body=media,
-            fields="id",
-            supportsAllDrives=True,
+        created = (
+            service.files()
+            .create(
+                body={"name": name, "parents": [parent_id]},
+                media_body=media,
+                fields="id",
+                supportsAllDrives=True,
+            )
+            .execute()
         )
-        .execute()
-    )
-    return created["id"]
+        return created["id"]
+
+    return _drive_call_with_retry(service, _run, f"שמירת הקובץ {name}")
 
 
 def upsert_text_file(
@@ -871,73 +967,93 @@ def upsert_google_doc_from_html(
     html_content: str,
     existing_doc_id: str | None = None,
 ) -> str:
-    media = MediaIoBaseUpload(
-        io.BytesIO(html_content.encode("utf-8")),
-        mimetype="text/html",
-        resumable=True,
-    )
-    if existing_doc_id:
-        try:
-            service.files().update(
-                fileId=existing_doc_id,
-                body={"name": doc_title},
+    html_bytes = html_content.encode("utf-8")
+
+    def _run() -> str:
+        if existing_doc_id:
+            try:
+                media = MediaIoBaseUpload(
+                    io.BytesIO(html_bytes),
+                    mimetype="text/html",
+                    resumable=True,
+                )
+                service.files().update(
+                    fileId=existing_doc_id,
+                    body={"name": doc_title},
+                    media_body=media,
+                    fields="id",
+                    supportsAllDrives=True,
+                ).execute()
+                return existing_doc_id
+            except HttpError as e:
+                if e.resp.status != 404:
+                    raise
+                log.warning("המסמך הקודם נמחק ידנית, יוצר מסמך חדש: %s", doc_title)
+
+        media = MediaIoBaseUpload(
+            io.BytesIO(html_bytes),
+            mimetype="text/html",
+            resumable=True,
+        )
+        created = (
+            service.files()
+            .create(
+                body={
+                    "name": doc_title,
+                    "parents": [output_folder_id],
+                    "mimeType": GDOC_MIME,
+                },
                 media_body=media,
                 fields="id",
                 supportsAllDrives=True,
-            ).execute()
-            return existing_doc_id
-        except HttpError as e:
-            if e.resp.status != 404:
-                raise
-            log.warning("המסמך הקודם נמחק ידנית, יוצר מסמך חדש: %s", doc_title)
-
-    created = (
-        service.files()
-        .create(
-            body={
-                "name": doc_title,
-                "parents": [output_folder_id],
-                "mimeType": GDOC_MIME,
-            },
-            media_body=media,
-            fields="id",
-            supportsAllDrives=True,
+            )
+            .execute()
         )
-        .execute()
-    )
-    return created["id"]
+        return created["id"]
+
+    return _drive_call_with_retry(service, _run, f"עדכון Google Doc ({doc_title})")
 
 
 def html_to_selectable_pdf_via_drive(
     service, state_folder_id: str, html_content: str
 ) -> bytes:
     """ממיר HTML בעברית (RTL) ל-PDF עם טקסט Selectable דרך מנוע ההמרה של Google Docs."""
-    media = MediaIoBaseUpload(
-        io.BytesIO(html_content.encode("utf-8")),
-        mimetype="text/html",
-        resumable=True,
-    )
-    temp_doc = (
-        service.files()
-        .create(
-            body={
-                "name": "_temp_pdf_render",
-                "parents": [state_folder_id],
-                "mimeType": GDOC_MIME,
-            },
-            media_body=media,
-            fields="id",
-            supportsAllDrives=True,
+    html_bytes = html_content.encode("utf-8")
+
+    def _create_temp() -> str:
+        media = MediaIoBaseUpload(
+            io.BytesIO(html_bytes),
+            mimetype="text/html",
+            resumable=True,
         )
-        .execute()
-    )
-    temp_id = temp_doc["id"]
+        temp_doc = (
+            service.files()
+            .create(
+                body={
+                    "name": "_temp_pdf_render",
+                    "parents": [state_folder_id],
+                    "mimeType": GDOC_MIME,
+                },
+                media_body=media,
+                fields="id",
+                supportsAllDrives=True,
+            )
+            .execute()
+        )
+        return temp_doc["id"]
+
+    temp_id = _drive_call_with_retry(service, _create_temp, "יצירת מסמך זמני להמרת PDF")
     try:
         return export_bytes(service, temp_id, "application/pdf")
     finally:
         try:
-            service.files().delete(fileId=temp_id, supportsAllDrives=True).execute()
-        except HttpError:
+            _drive_call_with_retry(
+                service,
+                lambda: service.files().delete(fileId=temp_id, supportsAllDrives=True).execute(),
+                "מחיקת מסמך זמני",
+                max_attempts=2,
+            )
+        except Exception:
             log.warning("לא ניתן היה למחוק את קובץ ההמרה הזמני (%s).", temp_id)
 
 
@@ -992,11 +1108,13 @@ def merge_graphical_slides_into_pdf(
 
 def load_state(service, state_folder_id: str) -> tuple[dict, str | None]:
     q = f"'{state_folder_id}' in parents and name = '{STATE_FILE_NAME}' and trashed = false"
-    files = (
-        service.files()
+    files = _drive_call_with_retry(
+        service,
+        lambda: service.files()
         .list(q=q, fields="files(id)", supportsAllDrives=True, includeItemsFromAllDrives=True)
         .execute()
-        .get("files", [])
+        .get("files", []),
+        "טעינת state.json",
     )
     if not files:
         return {"folders": {}}, None
@@ -2023,6 +2141,8 @@ def run_sync():
                 if used_fallback:
                     fallback_files.append(f"{folder_name} / {short_file_name} ({', '.join(models_used)})")
 
+                # אחרי OCR ארוך מול Gemini, מנקים חיבורי keep-alive ישנים מול Drive לפני השמירה
+                _reset_drive_connections(service)
                 cache_file_id = upsert_text_file(
                     service,
                     state_folder_id,
