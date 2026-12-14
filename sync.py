@@ -48,15 +48,16 @@ STATUS_GIST_FILENAME = "status.json"
 
 # שמירה על EXTRACTION_VERSION = 4 מונעת עיבוד מחדש ב-Gemini לקבצים שכבר במטמון;
 # העלאת OUTPUT_SCHEMA_VERSION = 5 מרעננת רק את בניית ה-Doc וה-PDF (כולל ניקוי הערות שוליים)
-EXTRACTION_VERSION = 4
-OUTPUT_SCHEMA_VERSION = 5
+EXTRACTION_VERSION = 6
+OUTPUT_SCHEMA_VERSION = 7
 
 PDF_CHUNK_PAGES = 2
 SLIDES_CHUNK_PAGES = 3
 HANDWRITING_CHUNK_PAGES = 2
 GEMINI_SLEEP_SECONDS = float(os.getenv("GEMINI_SLEEP_SECONDS", "5"))
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "auto").strip() or "auto"
-GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "auto").strip() or "auto"
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-pro-latest").strip() or "gemini-pro-latest"
+GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "gemini-pro-latest").strip() or "gemini-pro-latest"
+ALLOWED_LATEST_MODELS = ("gemini-pro-latest", "gemini-flash-latest")
 MODEL_COOLDOWN_SECONDS = 180
 MIN_MODEL_VERSION = (2, 5)
 
@@ -94,11 +95,12 @@ EXCLUDED_MODEL_TOKENS = (
 
 BIDI_CONTROLS_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
-OCR_PDF_PROMPT = """אתה מומחה ל-OCR מדויק של מאמרים אקדמיים בעברית (ולעיתים מונחים וציטוטים באנגלית, צרפתית, גרמנית או לטינית).
+OCR_PDF_PROMPT = """אתה מומחה ל-OCR מדויק של מאמרים אקדמיים בעברית (ולעיתים מונחים וציטוטים באנגלית, צרפתית, גרמנית או לטינית), כולל סריקות מנוקדות (dithered) של כותר/מטח.
 תמלל את כל הטקסט שבתמונות העמודים המצורפות מילה במילה, במדויק ובמלואו:
-- אל תסכם, אל תקצר ואל תדלג על משפטים או פסקאות.
-- שמור על כותרות, חלוקה לפסקאות, ציטוטים, ומונחים לועזיים באיותם המקורי.
-- העבר הערות שוליים לסוף העמוד או בסוגריים מרובעים בסוף הפסקה הרלוונטית, ושמור על מספרי ההערות.
+- אל תסכם, אל תקצר ואל תדלג על מילים, משפטים או פסקאות — גם בעמודים צפופים או מנוקדים.
+- בסריקות מנוקדות או עם ניקוד צפוף, התמקד בזיהוי המילה העברית המלאה והמדויקת לפי ההקשר האקדמי (אל תיתן לנקודות סריקה או לניקוד לשבש אותיות כמו נ/ג או ו/י, ואל תמציא מילים משובשות).
+- תמלל גם הערות קצרות בשוליים הצדדיים של העמוד בפורמט [שוליים: <טקסט ההערה>].
+- תמלל במלואן את כל הערות השוליים שבתחתית העמוד ושמור על מספרי ההערות.
 - אל תשתמש בפורמט LaTeX (כמו $^{12}$ או $^5$$^2$) או בסימן ^ להפניות להערות שוליים — כתוב מספרי הערות שוליים בסוגריים מרובעים בלבד, למשל [12].
 - השמט כותרות עמוד רצות חוזרות (כמו שם כתב העת, שם המחבר/המאמר בראש כל עמוד, מספרי עמודים טכניים, כתובות URL של kotar.cet.ac.il ותאריכי הדפסה).
 - השתמש בסוגריים לוגיים תקניים בלבד — פתיחה '(' לפני הטקסט וסגירה ')' אחריו (ללא היפוך חזותי).
@@ -264,62 +266,39 @@ def list_available_text_models(client: genai.Client) -> list[str]:
 
 def rank_candidate_models(
     available: list[str],
-    preferred: str = "auto",
+    preferred: str = "gemini-pro-latest",
     allow_pro: bool = False,
 ) -> list[str]:
     """
-    מדרג אך ורק מודלים איכותיים (ללא Lite / Nano / 8B וללא דגמים ישנים מתחת ל-2.5):
-    1. מודל מועדף שהוגדר מפורשות (אם אינו חסום).
-    2. gemini-flash-latest.
-    3. דגמי Flash מלאים לפי גרסה (חדשים לפני ישנים, יציבים לפני preview).
-    4. אם allow_pro=True (עבור כתב יד): דגמי Pro.
+    מאפשר אך ורק את gemini-pro-latest ו-gemini-flash-latest (ללא ירידה למודלים מתחתם).
     """
-    filtered_available = [m for m in available if not _is_blocked_low_quality_model(m)]
-    avail_set = set(filtered_available)
+    avail_set = {_strip_models_prefix(m) for m in available}
     ranked: list[str] = []
 
-    def add_unique(name: str) -> None:
-        if name and not _is_blocked_low_quality_model(name) and name not in ranked:
-            ranked.append(name)
+    def add_if_permitted(name: str) -> None:
+        clean = _strip_models_prefix(name).strip()
+        if not clean:
+            return
+        if clean not in ALLOWED_LATEST_MODELS:
+            raise ValueError(
+                f"המודל {clean} אינו מאושר — מותרים רק gemini-pro-latest ו-gemini-flash-latest."
+            )
+        if clean not in ranked:
+            ranked.append(clean)
 
     if preferred and preferred.lower() != "auto":
-        clean_pref = _strip_models_prefix(preferred)
-        if _is_blocked_low_quality_model(clean_pref):
-            raise ValueError(
-                f"המודל {clean_pref} חסום — מודלים קלים (Lite/Nano/8B) אינם מאושרים לעיבוד."
-            )
-        add_unique(clean_pref)
+        add_if_permitted(preferred)
 
-    if "gemini-flash-latest" in avail_set:
-        add_unique("gemini-flash-latest")
+    # ברירת מחדל: pro-latest ואחריו flash-latest (בלי מודלים נמוכים יותר)
+    for model_name in ("gemini-pro-latest", "gemini-flash-latest"):
+        if model_name in avail_set or not avail_set:
+            if model_name not in ranked:
+                ranked.append(model_name)
 
-    by_tier: dict[str, list[tuple[tuple[int, int, int, int], str]]] = {
-        "flash": [],
-        "pro": [],
-    }
-    for name in filtered_available:
-        if name in ranked:
-            continue
-        parsed = _parse_gemini_version(name)
-        if parsed is None:
-            continue
-        tier, major, minor, is_stable, rev = parsed
-        by_tier[tier].append(((major, minor, is_stable, rev), name))
-
-    for tier_list in by_tier.values():
-        tier_list.sort(key=lambda x: x[0], reverse=True)
-
-    for _, name in by_tier["flash"]:
-        add_unique(name)
-
-    if allow_pro:
-        if "gemini-pro-latest" in avail_set:
-            add_unique("gemini-pro-latest")
-        for _, name in by_tier["pro"]:
-            add_unique(name)
-
+    # וידוא מוחלט שרק מודלים מתוך ALLOWED_LATEST_MODELS נשארים ברשימה
+    ranked = [m for m in ranked if m in ALLOWED_LATEST_MODELS]
     if not ranked:
-        ranked = ["gemini-flash-latest"]
+        ranked = ["gemini-pro-latest", "gemini-flash-latest"]
 
     return ranked
 
@@ -347,7 +326,7 @@ class GeminiRunner:
         status_callback: Callable[[str], None] | None = None,
     ):
         self.client = client
-        self.candidates = [m for m in candidates if not _is_blocked_low_quality_model(m)]
+        self.candidates = [m for m in candidates if m in ALLOWED_LATEST_MODELS]
         if not self.candidates:
             raise RuntimeError(f"לא נמצאו מודלי Gemini איכותיים זמינים ({label}).")
         self.label = label
@@ -1654,7 +1633,7 @@ def extract_article_pdf(
             contents.append(f"--- עמוד {idx + 1} מתוך {num_pages} ---")
             contents.append(
                 types.Part.from_bytes(
-                    data=render_page_png(doc[idx], scale=2.0),
+                    data=render_page_png(doc[idx], scale=2.5),
                     mime_type="image/png",
                 )
             )
@@ -2004,7 +1983,7 @@ def run_sync():
         total_lectures = len(lecture_folders)
         updated_lectures = 0
         fallback_files: list[str] = []
-        log.info("קורס: %s | נבחרו %d תיקיות הרצאה לעיבוד.", course_name, total_lectures)
+        log.info("קורס: %s | נבחרו %d תיקיות הרצאה לעיבוד | GEMINI_MODEL=%s.", course_name, total_lectures, GEMINI_MODEL)
 
         def calc_progress(lec_idx: int, frac: float = 0.0) -> int:
             if total_lectures == 0:
