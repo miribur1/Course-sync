@@ -290,10 +290,9 @@ def rank_candidate_models(
         add_if_permitted(preferred)
 
     # ברירת מחדל: pro-latest ואחריו flash-latest (בלי מודלים נמוכים יותר)
-    for model_name in ("gemini-pro-latest", "gemini-flash-latest"):
-        if model_name in avail_set or not avail_set:
-            if model_name not in ranked:
-                ranked.append(model_name)
+    for model_name in ALLOWED_LATEST_MODELS:
+        if model_name not in ranked:
+            ranked.append(model_name)
 
     # וידוא מוחלט שרק מודלים מתוך ALLOWED_LATEST_MODELS נשארים ברשימה
     ranked = [m for m in ranked if m in ALLOWED_LATEST_MODELS]
@@ -1950,7 +1949,7 @@ def run_sync():
         else:
             lecture_folders = all_lecture_folders
 
-        client = genai.Client(api_key=gemini_api_key)
+        client = genai.Client(api_key=gemini_api_key, http_options=types.HttpOptions(api_version="v1beta"))
         on_wait = lambda wait_msg: reporter.update(message=wait_msg)
 
         available_models = list_available_text_models(client)
