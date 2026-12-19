@@ -49,6 +49,8 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run course sync
+        id: run_sync
+        timeout-minutes: 42
         env:
           DRIVE_ROOT_FOLDER_ID: ${{ inputs.drive_root_folder_id || secrets.DRIVE_ROOT_FOLDER_ID }}
           TARGET_LECTURE: ${{ inputs.target_lecture }}
@@ -58,3 +60,88 @@ jobs:
           STATUS_GIST_ID: ${{ secrets.STATUS_GIST_ID }}
           STATUS_GIST_TOKEN: ${{ secrets.STATUS_GIST_TOKEN }}
         run: python sync.py
+
+      - name: Reset Gist status if run was interrupted
+        if: failure() || cancelled()
+        timeout-minutes: 2
+        env:
+          STATUS_GIST_ID: ${{ secrets.STATUS_GIST_ID }}
+          STATUS_GIST_TOKEN: ${{ secrets.STATUS_GIST_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_SYNC_OUTCOME: ${{ steps.run_sync.outcome }}
+        run: |
+          python3 - <<'EOF'
+          from datetime import datetime, timedelta, timezone
+          import json
+          import os
+          import urllib.request
+          from zoneinfo import ZoneInfo
+
+          gist_id = os.getenv("STATUS_GIST_ID", "").strip()
+          token = os.getenv("STATUS_GIST_TOKEN", "").strip()
+          if not gist_id or not token:
+              print("Gist credentials not configured; skipping status reset.")
+              raise SystemExit(0)
+
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Accept": "application/vnd.github+json",
+              "User-Agent": "Course-OCR-sync",
+          }
+          url = f"https://api.github.com/gists/{gist_id}"
+
+          req = urllib.request.Request(url=url, method="GET", headers=headers)
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              gist = json.loads(resp.read().decode("utf-8"))
+
+          raw_content = ((gist.get("files") or {}).get("status.json") or {}).get("content") or "{}"
+          try:
+              data = json.loads(raw_content)
+          except Exception:
+              data = {}
+
+          # אם sync.py כבר עדכן את הסטטוס (למשל כתב הודעת שגיאה מפורטת), לא דורסים אותו
+          if data.get("state") != "running":
+              print(f"Gist status is already '{data.get('state')}'; no reset needed.")
+              raise SystemExit(0)
+
+          try:
+              now = datetime.now(ZoneInfo("Asia/Jerusalem"))
+          except Exception:
+              now = datetime.now(timezone(timedelta(hours=2)))
+
+          job_status = (os.getenv("JOB_STATUS") or "").lower()
+          run_outcome = (os.getenv("RUN_SYNC_OUTCOME") or "").lower()
+
+          if job_status == "cancelled" or run_outcome == "cancelled":
+              stage = "הסנכרון בוטל"
+              message = "הריצה בוטלה לפני הסיום. קבצים שכבר עובדו נשמרו במטמון — אפשר להפעיל מחדש."
+          else:
+              stage = "הסנכרון נעצר (חריגת זמן או תקלה פתאומית)"
+              message = "הריצה הגיעה למגבלת הזמן או נקטעה באמצע. קבצים שכבר עובדו נשמרו במטמון — אפשר להפעיל מחדש להמשך."
+
+          data.update(
+              {
+                  "state": "error",
+                  "stage": stage,
+                  "message": message,
+                  "updated_at": now.isoformat(timespec="seconds"),
+                  "updated_time_display": now.strftime("%H:%M"),
+              }
+          )
+
+          payload = json.dumps(
+              {"files": {"status.json": {"content": json.dumps(data, ensure_ascii=False, indent=2)}}},
+              ensure_ascii=False,
+          ).encode("utf-8")
+
+          patch_req = urllib.request.Request(
+              url=url,
+              data=payload,
+              method="PATCH",
+              headers={**headers, "Content-Type": "application/json; charset=utf-8"},
+          )
+          with urllib.request.urlopen(patch_req, timeout=15):
+              pass
+          print("Gist status reset to 'error' successfully.")
+          EOF
