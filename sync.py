@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Callable
 import urllib.error
 import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
 from zoneinfo import ZoneInfo
 
 import fitz  # PyMuPDF
@@ -39,6 +41,9 @@ SCOPES = ["https://www.googleapis.com/auth/drive"]
 FOLDER_MIME = "application/vnd.google-apps.folder"
 GDOC_MIME = "application/vnd.google-apps.document"
 GSLIDES_MIME = "application/vnd.google-apps.presentation"
+DOCX_MIME = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+DOC_MIME = "application/msword"
+WORD_MIMES = {DOCX_MIME, DOC_MIME}
 
 OUTPUT_FOLDER_NAME = "_מוכן ל-NotebookLM"
 STATE_FOLDER_NAME = "_state"
@@ -798,8 +803,9 @@ def is_supported_file(file_meta: dict) -> bool:
     name_lower = file_meta["display_path"].lower()
     return (
         mime in ("application/pdf", GSLIDES_MIME, GDOC_MIME, "text/plain")
+        or mime in WORD_MIMES
         or mime in IMAGE_MIMES
-        or name_lower.endswith((".txt", ".md"))
+        or name_lower.endswith((".txt", ".md", ".docx", ".doc"))
     )
 
 
@@ -1093,6 +1099,41 @@ def html_to_selectable_pdf_via_drive(
             log.warning("לא ניתן היה למחוק את קובץ ההמרה הזמני (%s).", temp_id)
 
 
+def convert_word_file_to_text_via_drive(
+    service, file_id: str, state_folder_id: str | None, file_name: str
+) -> str:
+    """ממיר קובץ Word ישן (.doc) או קובץ Word שאינו ZIP תקני דרך Google Docs זמני ומייצא טקסט."""
+    body: dict = {"name": "_temp_word_convert", "mimeType": GDOC_MIME}
+    if state_folder_id:
+        body["parents"] = [state_folder_id]
+
+    temp_doc = _drive_call_with_retry(
+        service,
+        lambda: service.files()
+        .copy(
+            fileId=file_id,
+            body=body,
+            fields="id",
+            supportsAllDrives=True,
+        )
+        .execute(),
+        f"המרת קובץ Word זמנית ({file_name})",
+    )
+    temp_id = temp_doc["id"]
+    try:
+        return export_bytes(service, temp_id, "text/plain").decode("utf-8", errors="replace")
+    finally:
+        try:
+            _drive_call_with_retry(
+                service,
+                lambda: service.files().delete(fileId=temp_id, supportsAllDrives=True).execute(),
+                "מחיקת קובץ המרת Word זמני",
+                max_attempts=2,
+            )
+        except Exception:
+            log.warning("לא ניתן היה למחוק את קובץ המרת ה-Word הזמני (%s).", temp_id)
+
+
 def merge_graphical_slides_into_pdf(
     service, base_pdf_bytes: bytes, slide_entries: list[dict]
 ) -> bytes:
@@ -1199,6 +1240,8 @@ def classify_file(display_path: str, mime_type: str) -> str:
         return "transcript"
     if mime_type in IMAGE_MIMES or "סיכום" in lower or "מחברת" in lower or "summary" in lower:
         return "summary"
+    if "מאמר" in lower or "article" in lower:
+        return "article"
     if "תמלול" in lower or "transcript" in lower:
         return "transcript"
     if "מצגת" in lower or "slides" in lower or mime_type == GSLIDES_MIME:
@@ -1717,6 +1760,181 @@ def extract_image(
     return strip_bidi_controls(result)
 
 
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def _w_tag(local: str) -> str:
+    return f"{{{_W_NS}}}{local}"
+
+
+def _extract_docx_paragraph_text(p_el: ET.Element) -> str:
+    """מחלץ טקסט מתוך אלמנט פסקה <w:p> ב-Word תוך שמירה על מעברי שורה והפניות להערות שוליים."""
+    parts: list[str] = []
+    skip_tags = {
+        _w_tag("pPr"),
+        _w_tag("rPr"),
+        _w_tag("del"),
+        _w_tag("delText"),
+        _w_tag("instrText"),
+        _w_tag("fldChar"),
+        _w_tag("proofErr"),
+        _w_tag("bookmarkStart"),
+        _w_tag("bookmarkEnd"),
+        _w_tag("moveFrom"),
+    }
+
+    def _walk(node: ET.Element) -> None:
+        tag = node.tag
+        if tag in skip_tags:
+            return
+        if tag == _w_tag("t"):
+            if node.text:
+                parts.append(node.text)
+            return
+        if tag == _w_tag("tab"):
+            parts.append(" ")
+            return
+        if tag in (_w_tag("br"), _w_tag("cr")):
+            parts.append("\n")
+            return
+        if tag == _w_tag("noBreakHyphen"):
+            parts.append("-")
+            return
+        if tag in (_w_tag("footnoteReference"), _w_tag("endnoteReference")):
+            ref_id = node.attrib.get(_w_tag("id"), "")
+            if ref_id.isdigit() and int(ref_id) > 0:
+                parts.append(f"[{ref_id}]")
+            return
+        for child in node:
+            _walk(child)
+
+    for child in p_el:
+        _walk(child)
+
+    raw = strip_bidi_controls("".join(parts))
+    lines = [re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in raw.split("\n")]
+    return "\n".join(ln for ln in lines if ln).strip()
+
+
+def _format_docx_paragraph(p_el: ET.Element) -> str:
+    text = _extract_docx_paragraph_text(p_el)
+    if not text:
+        return ""
+
+    pPr = p_el.find(_w_tag("pPr"))
+    style_val = ""
+    is_list_item = False
+    if pPr is not None:
+        pStyle = pPr.find(_w_tag("pStyle"))
+        if pStyle is not None:
+            style_val = (pStyle.attrib.get(_w_tag("val")) or "").strip()
+        is_list_item = pPr.find(_w_tag("numPr")) is not None
+
+    style_lower = style_val.lower()
+    if any(tok in style_lower for tok in ("list", "bullet", "רשימה")):
+        is_list_item = True
+
+    heading_match = re.match(r"^(?:heading|כותרת)\s*([1-6])$", style_lower)
+    if style_lower in ("title", "subtitle") or (heading_match and int(heading_match.group(1)) <= 2):
+        return f"#### {text}"
+    if heading_match:
+        return f"##### {text}"
+    if is_list_item and not re.match(r"^(?:[-*•]|\d+[.)]|\[\d+\])\s*", text):
+        return f"- {text}"
+    return text
+
+
+def _extract_docx_table_markdown(tbl_el: ET.Element) -> str:
+    rows: list[list[str]] = []
+    for tr in tbl_el.findall(_w_tag("tr")):
+        row_cells: list[str] = []
+        for tc in tr.findall(_w_tag("tc")):
+            cell_paras = [
+                _extract_docx_paragraph_text(p)
+                for p in tc.findall(_w_tag("p"))
+            ]
+            cell_text = " ".join(p for p in cell_paras if p)
+            cell_text = cell_text.replace("\n", " ").replace("|", "\\|").strip()
+            row_cells.append(cell_text)
+        if any(row_cells):
+            rows.append(row_cells)
+
+    if not rows:
+        return ""
+
+    col_count = max(len(r) for r in rows)
+    normalized = [r + [""] * (col_count - len(r)) for r in rows]
+    md_lines = [
+        "| " + " | ".join(normalized[0]) + " |",
+        "| " + " | ".join(["---"] * col_count) + " |",
+    ]
+    for r in normalized[1:]:
+        md_lines.append("| " + " | ".join(r) + " |")
+    return "\n".join(md_lines)
+
+
+def _extract_docx_notes(zf: zipfile.ZipFile, member_name: str, note_tag: str) -> list[str]:
+    if member_name not in zf.namelist():
+        return []
+    root = ET.fromstring(zf.read(member_name))
+    notes: list[str] = []
+    for note in root.findall(_w_tag(note_tag)):
+        note_type = (note.attrib.get(_w_tag("type")) or "").lower()
+        if note_type in ("separator", "continuationseparator", "continuationnotice"):
+            continue
+        note_id = note.attrib.get(_w_tag("id"), "")
+        if not (note_id.isdigit() and int(note_id) > 0):
+            continue
+        paras = [_extract_docx_paragraph_text(p) for p in note.findall(_w_tag("p"))]
+        body = " ".join(p for p in paras if p).strip()
+        if body:
+            notes.append(f"[{note_id}] {body}")
+    return notes
+
+
+def extract_docx_markdown(docx_bytes: bytes) -> str:
+    """מחלץ טקסט, כותרות, רשימות, טבלאות והערות שוליים מקובץ Word (.docx) ללא תלות בספרייה חיצונית."""
+    with zipfile.ZipFile(io.BytesIO(docx_bytes)) as zf:
+        if "word/document.xml" not in zf.namelist():
+            raise ValueError("קובץ ה-docx אינו מכיל word/document.xml.")
+        doc_root = ET.fromstring(zf.read("word/document.xml"))
+        body = doc_root.find(_w_tag("body"))
+        if body is None:
+            return ""
+
+        blocks: list[str] = []
+        for child in body:
+            if child.tag == _w_tag("p"):
+                formatted = _format_docx_paragraph(child)
+                if formatted:
+                    blocks.append(formatted)
+            elif child.tag == _w_tag("tbl"):
+                tbl_md = _extract_docx_table_markdown(child)
+                if tbl_md:
+                    blocks.append(tbl_md)
+            elif child.tag == _w_tag("sdt"):
+                sdt_content = child.find(_w_tag("sdtContent"))
+                if sdt_content is not None:
+                    for sub in sdt_content:
+                        if sub.tag == _w_tag("p"):
+                            formatted = _format_docx_paragraph(sub)
+                            if formatted:
+                                blocks.append(formatted)
+                        elif sub.tag == _w_tag("tbl"):
+                            tbl_md = _extract_docx_table_markdown(sub)
+                            if tbl_md:
+                                blocks.append(tbl_md)
+
+        footnotes = _extract_docx_notes(zf, "word/footnotes.xml", "footnote")
+        endnotes = _extract_docx_notes(zf, "word/endnotes.xml", "endnote")
+        all_notes = footnotes + endnotes
+        if all_notes:
+            blocks.append("#### הערות שוליים")
+            blocks.extend(all_notes)
+
+    return "\n\n".join(blocks).strip()
+
+
 def extract_file_content(
     service,
     flash_runner: GeminiRunner,
@@ -1724,6 +1942,7 @@ def extract_file_content(
     file_meta: dict,
     category: str,
     progress_callback: Callable[[int, int, int, str], None] | None = None,
+    state_folder_id: str | None = None,
 ) -> tuple[str | None, dict]:
     mime = file_meta["mimeType"]
     fid = file_meta["id"]
@@ -1765,7 +1984,27 @@ def extract_file_content(
         raw_txt = export_bytes(service, fid, "text/plain").decode("utf-8", errors="replace")
         return format_plain_text_to_markdown(raw_txt, name + ".txt"), {}
 
-    if mime == "text/plain" or name.lower().endswith((".txt", ".md")):
+    name_lower = name.lower()
+    if mime == DOCX_MIME or name_lower.endswith(".docx"):
+        log.info("  [Word .docx] מחלץ טקסט מקומית: %s", name)
+        docx_bytes = download_bytes(service, fid)
+        try:
+            return extract_docx_markdown(docx_bytes), {}
+        except (zipfile.BadZipFile, ET.ParseError, ValueError) as e:
+            log.warning(
+                "  חילוץ מקומי של %s נכשל (%s) — מנסה המרה דרך Google Docs...",
+                name,
+                e,
+            )
+            raw_txt = convert_word_file_to_text_via_drive(service, fid, state_folder_id, name)
+            return format_plain_text_to_markdown(raw_txt, name + ".txt"), {}
+
+    if mime == DOC_MIME or name_lower.endswith(".doc"):
+        log.info("  [Word .doc] ממיר דרך Google Docs ומייצא טקסט: %s", name)
+        raw_txt = convert_word_file_to_text_via_drive(service, fid, state_folder_id, name)
+        return format_plain_text_to_markdown(raw_txt, name + ".txt"), {}
+
+    if mime == "text/plain" or name_lower.endswith((".txt", ".md")):
         log.info("  [קובץ טקסט] קורא ישירות: %s", name)
         raw_txt = download_bytes(service, fid).decode("utf-8", errors="replace")
         return format_plain_text_to_markdown(raw_txt, name), {}
@@ -2157,6 +2396,7 @@ def run_sync():
                     f,
                     category,
                     progress_callback=on_page_progress,
+                    state_folder_id=state_folder_id,
                 )
                 if extracted is None:
                     continue
