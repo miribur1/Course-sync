@@ -55,11 +55,12 @@ PDF_CHUNK_PAGES = 2
 SLIDES_CHUNK_PAGES = 3
 HANDWRITING_CHUNK_PAGES = 2
 GEMINI_SLEEP_SECONDS = float(os.getenv("GEMINI_SLEEP_SECONDS", "5"))
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-pro-latest").strip() or "gemini-pro-latest"
-GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "gemini-pro-latest").strip() or "gemini-pro-latest"
-ALLOWED_LATEST_MODELS = ("gemini-pro-latest", "gemini-flash-latest")
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "auto").strip() or "auto"
+GEMINI_HANDWRITING_MODEL = os.getenv("GEMINI_HANDWRITING_MODEL", "auto").strip() or "auto"
+ALLOWED_LATEST_MODELS = ("gemini-flash-latest", "gemini-pro-latest")
 MODEL_COOLDOWN_SECONDS = 180
 MIN_MODEL_VERSION = (2, 5)
+RETRY_WAIT_SECONDS = (15, 30, 60, 90)
 
 IMAGE_MIMES = {
     "image/jpeg",
@@ -260,44 +261,97 @@ def list_available_text_models(client: genai.Client) -> list[str]:
             available.append(short)
     except Exception as e:
         log.warning("לא ניתן היה לשלוף את רשימת המודלים מה-API (%s); משתמש בגיבוי איכותי בלבד.", e)
-        available = ["gemini-flash-latest"]
+        available = ["gemini-2.5-flash", "gemini-2.5-pro", "gemini-flash-latest", "gemini-pro-latest"]
     return available
+
+
+def _is_quality_model(model_name: str) -> bool:
+    """מאשר רק מודלי Flash/Pro איכותיים מגרסה 2.5 ומעלה או כינויי latest תואמים (וחוסם לחלוטין lite/nano/8b)."""
+    clean = _strip_models_prefix(model_name).strip()
+    if not clean or _is_blocked_low_quality_model(clean):
+        return False
+    lower = clean.lower()
+    if any(tok in lower for tok in EXCLUDED_MODEL_TOKENS):
+        return False
+    return clean in ALLOWED_LATEST_MODELS or _parse_gemini_version(clean) is not None
 
 
 def rank_candidate_models(
     available: list[str],
-    preferred: str = "gemini-pro-latest",
+    preferred: str = "auto",
     allow_pro: bool = False,
 ) -> list[str]:
     """
-    מאפשר אך ורק את gemini-pro-latest ו-gemini-flash-latest (ללא ירידה למודלים מתחתם).
+    מדרג מודלי Gemini איכותיים בלבד (גרסה 2.5+ או latest, ללא lite/nano/8b):
+    - במצב כללי (allow_pro=False): מתחיל מ-Flash ממוספר יציב, עובר ל-flash-latest / Flash preview,
+      ורק בגיבוי עובר למודלי Pro איכותיים.
+    - במצב כתב יד (allow_pro=True): מתחיל מ-Pro ממוספר יציב, עובר ל-pro-latest / Pro preview,
+      ורק בגיבוי עובר למודלי Flash איכותיים.
     """
-    avail_set = {_strip_models_prefix(m) for m in available}
+    avail_set = {_strip_models_prefix(m).strip() for m in available if _is_quality_model(m)}
     ranked: list[str] = []
 
-    def add_if_permitted(name: str) -> None:
+    def add_unique(name: str) -> None:
         clean = _strip_models_prefix(name).strip()
-        if not clean:
-            return
-        if clean not in ALLOWED_LATEST_MODELS:
-            raise ValueError(
-                f"המודל {clean} אינו מאושר — מותרים רק gemini-pro-latest ו-gemini-flash-latest."
-            )
-        if clean not in ranked:
+        if clean and _is_quality_model(clean) and clean not in ranked:
             ranked.append(clean)
 
     if preferred and preferred.lower() != "auto":
-        add_if_permitted(preferred)
+        clean_pref = _strip_models_prefix(preferred).strip()
+        if _is_blocked_low_quality_model(clean_pref):
+            raise ValueError(
+                f"המודל {clean_pref} חסום — אין להשתמש במודלי lite/nano/8b."
+            )
+        if not _is_quality_model(clean_pref):
+            raise ValueError(
+                f"המודל {clean_pref} אינו מאושר — מותרים רק מודלי Flash/Pro איכותיים מגרסה 2.5 ומעלה."
+            )
+        add_unique(clean_pref)
 
-    # ברירת מחדל: pro-latest ואחריו flash-latest (בלי מודלים נמוכים יותר)
-    for model_name in ALLOWED_LATEST_MODELS:
-        if model_name not in ranked:
-            ranked.append(model_name)
+    parsed_models: list[tuple[str, tuple[str, int, int, int, int]]] = []
+    for m in avail_set:
+        parsed = _parse_gemini_version(m)
+        if parsed is not None:
+            parsed_models.append((m, parsed))
 
-    # וידוא מוחלט שרק מודלים מתוך ALLOWED_LATEST_MODELS נשארים ברשימה
-    ranked = [m for m in ranked if m in ALLOWED_LATEST_MODELS]
+    def _sorted_group(family: str, is_stable: int) -> list[str]:
+        group = [
+            (m, p)
+            for m, p in parsed_models
+            if p[0] == family and p[3] == is_stable
+        ]
+        # מיון לפי גרסה יורדת (major, minor, rev)
+        group.sort(key=lambda item: (item[1][1], item[1][2], item[1][4], item[0]), reverse=True)
+        return [m for m, _ in group]
+
+    stable_flash = _sorted_group("flash", 1)
+    preview_flash = _sorted_group("flash", 0)
+    stable_pro = _sorted_group("pro", 1)
+    preview_pro = _sorted_group("pro", 0)
+
+    flash_chain = (
+        stable_flash
+        + (["gemini-flash-latest"] if "gemini-flash-latest" in avail_set else [])
+        + preview_flash
+    )
+    pro_chain = (
+        stable_pro
+        + (["gemini-pro-latest"] if "gemini-pro-latest" in avail_set else [])
+        + preview_pro
+    )
+
+    ordered_chains = (pro_chain + flash_chain) if allow_pro else (flash_chain + pro_chain)
+    for model_name in ordered_chains:
+        add_unique(model_name)
+
     if not ranked:
-        ranked = ["gemini-pro-latest", "gemini-flash-latest"]
+        defaults = (
+            ["gemini-2.5-pro", "gemini-pro-latest", "gemini-2.5-flash", "gemini-flash-latest"]
+            if allow_pro
+            else ["gemini-2.5-flash", "gemini-flash-latest", "gemini-2.5-pro", "gemini-pro-latest"]
+        )
+        for model_name in defaults:
+            add_unique(model_name)
 
     return ranked
 
@@ -325,7 +379,7 @@ class GeminiRunner:
         status_callback: Callable[[str], None] | None = None,
     ):
         self.client = client
-        self.candidates = [m for m in candidates if m in ALLOWED_LATEST_MODELS]
+        self.candidates = [m for m in candidates if _is_quality_model(m)]
         if not self.candidates:
             raise RuntimeError(f"לא נמצאו מודלי Gemini איכותיים זמינים ({label}).")
         self.label = label
@@ -368,7 +422,7 @@ class GeminiRunner:
     def generate(
         self,
         contents: list,
-        max_retries: int = 3,
+        max_retries: int = 5,
         disable_thinking: bool = False,
     ) -> str:
         now = time.monotonic()
@@ -422,7 +476,11 @@ class GeminiRunner:
                         attempt -= 1
                         continue
 
-                    is_model_unavailable = any(
+                    is_daily_quota_exhausted = (
+                        any(k in msg for k in ("429", "RESOURCE_EXHAUSTED"))
+                        and any(k in msg_lower for k in ("perday", "requestsperday", "per_day"))
+                    )
+                    is_model_unavailable = is_daily_quota_exhausted or any(
                         k in msg
                         for k in (
                             "404",
@@ -475,7 +533,7 @@ class GeminiRunner:
                     if is_transient:
                         last_transient_error = e
                         if attempt < max_retries:
-                            wait = 15 * attempt
+                            wait = RETRY_WAIT_SECONDS[min(attempt - 1, len(RETRY_WAIT_SECONDS) - 1)]
                             log.warning(
                                 "עומס / מגבלת קצב ב-%s (ניסיון %d/%d). ממתין %d שניות...",
                                 model_name,
@@ -1963,16 +2021,11 @@ def run_sync():
             label="כללי",
             status_callback=on_wait,
         )
-        hw_preferred = (
-            GEMINI_HANDWRITING_MODEL
-            if GEMINI_HANDWRITING_MODEL.lower() != "auto"
-            else GEMINI_MODEL
-        )
         handwriting_runner = GeminiRunner(
             client,
             rank_candidate_models(
                 available_models,
-                preferred=hw_preferred,
+                preferred=GEMINI_HANDWRITING_MODEL,
                 allow_pro=True,
             ),
             label="כתב יד",
