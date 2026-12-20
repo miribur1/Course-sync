@@ -66,6 +66,7 @@ ALLOWED_LATEST_MODELS = ("gemini-flash-latest", "gemini-pro-latest")
 MODEL_COOLDOWN_SECONDS = 180
 MIN_MODEL_VERSION = (2, 5)
 RETRY_WAIT_SECONDS = (15, 30, 60, 90)
+NETWORK_RETRY_WAIT_SECONDS = (5, 10, 20, 30)
 
 IMAGE_MIMES = {
     "image/jpeg",
@@ -376,6 +377,71 @@ def _extract_response_text(response) -> str:
     return (getattr(response, "text", None) or "").strip()
 
 
+TRANSIENT_NETWORK_EXC_NAMES = (
+    "remoteprotocolerror",
+    "localprotocolerror",
+    "protocolerror",
+    "readerror",
+    "writeerror",
+    "connecterror",
+    "connecttimeout",
+    "readtimeout",
+    "writetimeout",
+    "pooltimeout",
+    "timeoutexception",
+    "networkerror",
+    "proxyerror",
+    "closeerror",
+    "incompleteread",
+    "sslerror",
+)
+
+TRANSIENT_NETWORK_MSG_TOKENS = (
+    "server disconnected",
+    "without sending a response",
+    "peer closed connection",
+    "connection closed",
+    "broken pipe",
+    "connection reset",
+    "connection aborted",
+    "reset by peer",
+    "unexpected eof",
+    "eof occurred",
+    "stream reset",
+    "timed out",
+    "read timeout",
+    "connect timeout",
+    "incomplete chunked read",
+    "remoteprotocolerror",
+)
+
+
+def _iter_exception_chain(exc: BaseException):
+    seen: set[int] = set()
+    curr: BaseException | None = exc
+    while curr is not None and id(curr) not in seen:
+        seen.add(id(curr))
+        yield curr
+        curr = curr.__cause__ or curr.__context__
+
+
+def _is_transient_network_error(exc: BaseException) -> bool:
+    """מזהה ניתוקי רשת/פרוטוקול זמניים (כולל httpx / httpx2 / httpcore RemoteProtocolError) לפי סוג השגיאה והודעתה."""
+    for err in _iter_exception_chain(exc):
+        if isinstance(
+            err,
+            (BrokenPipeError, ConnectionError, TimeoutError, http.client.HTTPException),
+        ):
+            return True
+        cls_name = type(err).__name__.lower()
+        if any(tok in cls_name for tok in TRANSIENT_NETWORK_EXC_NAMES):
+            return True
+        err_msg_lower = str(err).lower()
+        if any(tok in err_msg_lower for tok in TRANSIENT_NETWORK_MSG_TOKENS):
+            return True
+    return False
+
+
 class GeminiRunner:
     def __init__(
         self,
@@ -514,11 +580,9 @@ class GeminiRunner:
                             ) from last_transient_error
                         raise
 
+                    is_network_err = _is_transient_network_error(e)
                     is_transient = (
-                        isinstance(
-                            e,
-                            (BrokenPipeError, ConnectionError, TimeoutError, http.client.HTTPException),
-                        )
+                        is_network_err
                         or any(
                             k in msg
                             for k in ("429", "RESOURCE_EXHAUSTED", "503", "500", "504", "UNAVAILABLE")
@@ -528,10 +592,6 @@ class GeminiRunner:
                             for k in (
                                 "high demand",
                                 "overloaded",
-                                "broken pipe",
-                                "connection reset",
-                                "connection aborted",
-                                "remoteprotocolerror",
                             )
                         )
                     )
@@ -539,15 +599,28 @@ class GeminiRunner:
                     if is_transient:
                         last_transient_error = e
                         if attempt < max_retries:
-                            wait = RETRY_WAIT_SECONDS[min(attempt - 1, len(RETRY_WAIT_SECONDS) - 1)]
-                            log.warning(
-                                "עומס / מגבלת קצב ב-%s (ניסיון %d/%d). ממתין %d שניות...",
-                                model_name,
-                                attempt,
-                                max_retries,
-                                wait,
-                            )
-                            self._notify_wait(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
+                            wait_table = NETWORK_RETRY_WAIT_SECONDS if is_network_err else RETRY_WAIT_SECONDS
+                            wait = wait_table[min(attempt - 1, len(wait_table) - 1)]
+                            if is_network_err:
+                                log.warning(
+                                    "ניתוק רשת זמני מול %s (%s: %s) — ניסיון %d/%d. ממתין %d שניות...",
+                                    model_name,
+                                    type(e).__name__,
+                                    msg,
+                                    attempt,
+                                    max_retries,
+                                    wait,
+                                )
+                                self._notify_wait(f"ניתוק רשת זמני מול Gemini, מנסה שוב בעוד {wait} שניות...")
+                            else:
+                                log.warning(
+                                    "עומס / מגבלת קצב ב-%s (ניסיון %d/%d). ממתין %d שניות...",
+                                    model_name,
+                                    attempt,
+                                    max_retries,
+                                    wait,
+                                )
+                                self._notify_wait(f"ממתינה {wait} שניות לעומס זמני ב-Gemini...")
                             time.sleep(wait)
                             continue
 
