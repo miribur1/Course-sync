@@ -168,6 +168,7 @@ class StatusReporter:
             "message": "",
             "scan_only": False,
             "target_lecture": "",
+            "force_mode": "none",
             "available_lectures": [],
             "fallback_used": False,
             "fallback_files": [],
@@ -772,10 +773,13 @@ def list_lecture_files_recursive(
     folder_id: str,
     excluded_ids: set[str] | None = None,
     prefix: str = "",
+    seen_ids: set[str] | None = None,
 ):
     """מחזיר את קובצי המקור בתיקיית הרצאה, תוך החרגת קבצי '_' / תוצרי פלט / סיכומי MaxStudy."""
     results = []
     for item in list_children(service, folder_id):
+        if seen_ids is not None and not prefix:
+            seen_ids.add(item["id"])
         name = item["name"]
         if (
             name.startswith("_")
@@ -810,9 +814,13 @@ def is_supported_file(file_meta: dict) -> bool:
 
 
 def inspect_lecture_sync_status(
-    service, folder: dict, state: dict
-) -> tuple[dict, list[dict]]:
-    """בודק במהירות אילו קבצים קיימים בהרצאה והאם היא ממתינה לעדכון (ללא קריאות ל-Gemini)."""
+    service,
+    folder: dict,
+    state: dict,
+    active_output_ids: set[str] | None = None,
+    active_state_ids: set[str] | None = None,
+) -> tuple[dict, list[dict], set[str]]:
+    """בודק במהירות אילו קבצים קיימים בהרצאה והאם היא ממתינה לעדכון (כולל וידוא שקובצי הפלט לא נמחקו/באשפה)."""
     folder_id = folder["id"]
     folder_name = folder["name"]
     doc_title = format_doc_title(folder_name)
@@ -822,12 +830,18 @@ def inspect_lecture_sync_status(
     if folder_state.get("maxstudy_pdf_id"):
         excluded_ids.add(folder_state["maxstudy_pdf_id"])
 
+    seen_ids: set[str] = set()
     current_files = list_lecture_files_recursive(
-        service, folder_id, excluded_ids=excluded_ids
+        service, folder_id, excluded_ids=excluded_ids, seen_ids=seen_ids
     )
     supported_files = [f for f in current_files if is_supported_file(f)]
     current_ids = {f["id"] for f in current_files}
     cached_files = folder_state.get("files") or {}
+
+    doc_id = folder_state.get("doc_id")
+    doc_active = bool(doc_id and (active_output_ids is None or doc_id in active_output_ids))
+    ms_pdf_id = folder_state.get("maxstudy_pdf_id")
+    ms_active = bool(ms_pdf_id and ms_pdf_id in seen_ids)
 
     if not supported_files:
         needs_sync = False
@@ -843,10 +857,14 @@ def inspect_lecture_sync_status(
                 prev = cached_files.get(fid)
                 category = classify_file(f["display_path"], f["mimeType"])
                 from_maxstudy = is_maxstudy_source(f["display_path"])
+                cache_id = prev.get("cache_file_id") if prev else None
+                cache_active = bool(
+                    cache_id and (active_state_ids is None or cache_id in active_state_ids)
+                )
                 if not (
                     prev
                     and prev.get("signature") == sig
-                    and prev.get("cache_file_id")
+                    and cache_active
                     and prev.get("category") == category
                     and prev.get("is_maxstudy") == from_maxstudy
                     and prev.get("extraction_version") == EXTRACTION_VERSION
@@ -857,10 +875,8 @@ def inspect_lecture_sync_status(
         has_non_maxstudy = any(
             not is_maxstudy_source(f["display_path"]) for f in supported_files
         )
-        needs_nlm = folder_changed or not folder_state.get("doc_id")
-        needs_maxstudy = has_non_maxstudy and (
-            folder_changed or not folder_state.get("maxstudy_pdf_id")
-        )
+        needs_nlm = folder_changed or not doc_active
+        needs_maxstudy = has_non_maxstudy and (folder_changed or not ms_active)
         needs_sync = needs_nlm or needs_maxstudy
 
     info = {
@@ -869,9 +885,9 @@ def inspect_lecture_sync_status(
         "doc_title": doc_title,
         "file_count": len(supported_files),
         "needs_sync": needs_sync,
-        "synced": bool(supported_files and not needs_sync and folder_state.get("doc_id")),
+        "synced": bool(supported_files and not needs_sync and doc_active),
     }
-    return info, current_files
+    return info, current_files, seen_ids
 
 
 def get_or_create_folder(service, parent_id: str, name: str) -> str:
@@ -2136,16 +2152,39 @@ def group_entries_by_section(
 # Main Sync Orchestration
 # ---------------------------------------------------------------------------
 
+def parse_force_mode(scan_only: bool) -> str:
+    """מחזיר מצב אכיפה: 'none' (רגיל), 'rebuild' (בניית פלטים מהמטמון), או 'full' (סנכרון מלא כולל OCR)."""
+    if scan_only:
+        return "none"
+    raw = (os.getenv("FORCE_MODE") or os.getenv("FORCE_RESYNC") or "none").strip().lower()
+    if raw in ("full", "all", "ocr", "1", "true", "yes"):
+        return "full"
+    if raw in ("rebuild", "outputs", "docs"):
+        return "rebuild"
+    return "none"
+
+
 def run_sync():
     target_lecture = os.getenv("TARGET_LECTURE", "").strip()
     scan_only = os.getenv("SCAN_ONLY", "").strip().lower() in ("1", "true", "yes")
+    force_mode = parse_force_mode(scan_only)
+
+    if scan_only:
+        initial_stage = "מרעננת רשימת שיעורים..."
+    elif force_mode == "full":
+        initial_stage = "מתחילה סנכרון מלא מחדש..."
+    elif force_mode == "rebuild":
+        initial_stage = "מתחילה בנייה מחדש של הפלטים..."
+    else:
+        initial_stage = "מתחילה סנכרון..."
 
     reporter = StatusReporter()
     reporter.update(
         state="running",
         scan_only=scan_only,
         target_lecture=target_lecture,
-        stage="מרעננת רשימת שיעורים..." if scan_only else "מתחילה סנכרון...",
+        force_mode=force_mode,
+        stage=initial_stage,
         message="מתחברת ל-Google Drive ובודקת את תיקיית הקורס...",
         progress=2,
     )
@@ -2177,6 +2216,9 @@ def run_sync():
             progress=5,
         )
 
+        active_output_ids = {f["id"] for f in list_children(service, output_folder_id)}
+        active_state_ids = {f["id"] for f in list_children(service, state_folder_id)}
+
         all_lecture_folders = [
             f
             for f in list_children(service, root_folder_id, only_folders=True)
@@ -2186,10 +2228,18 @@ def run_sync():
 
         available_lectures: list[dict] = []
         prefetched_files: dict[str, list[dict]] = {}
+        prefetched_seen_ids: dict[str, set[str]] = {}
         for folder in all_lecture_folders:
-            info, files_list = inspect_lecture_sync_status(service, folder, state)
+            info, files_list, seen_ids = inspect_lecture_sync_status(
+                service,
+                folder,
+                state,
+                active_output_ids=active_output_ids,
+                active_state_ids=active_state_ids,
+            )
             available_lectures.append(info)
             prefetched_files[folder["id"]] = files_list
+            prefetched_seen_ids[folder["id"]] = seen_ids
 
         lecture_info_by_id = {item["id"]: item for item in available_lectures}
         pending_count = sum(1 for item in available_lectures if item["needs_sync"])
@@ -2274,7 +2324,13 @@ def run_sync():
         total_lectures = len(lecture_folders)
         updated_lectures = 0
         fallback_files: list[str] = []
-        log.info("קורס: %s | נבחרו %d תיקיות הרצאה לעיבוד | GEMINI_MODEL=%s.", course_name, total_lectures, GEMINI_MODEL)
+        log.info(
+            "קורס: %s | נבחרו %d תיקיות הרצאה לעיבוד | force_mode=%s | GEMINI_MODEL=%s.",
+            course_name,
+            total_lectures,
+            force_mode,
+            GEMINI_MODEL,
+        )
 
         def calc_progress(lec_idx: int, frac: float = 0.0) -> int:
             if total_lectures == 0:
@@ -2321,19 +2377,43 @@ def run_sync():
             )
             folder_state["doc_title"] = doc_title
 
+            seen_ids = prefetched_seen_ids.get(folder_id)
             current_files = prefetched_files.get(folder_id)
-            if current_files is None:
+            if current_files is None or seen_ids is None:
+                seen_ids = set()
                 excluded_ids = set()
                 if folder_state.get("maxstudy_pdf_id"):
                     excluded_ids.add(folder_state["maxstudy_pdf_id"])
                 current_files = list_lecture_files_recursive(
-                    service, folder_id, excluded_ids=excluded_ids
+                    service, folder_id, excluded_ids=excluded_ids, seen_ids=seen_ids
                 )
+
+            # וידוא שקובצי הפלט השמורים ב-state עדיין קיימים ואינם באשפה
+            if folder_state.get("doc_id") and folder_state["doc_id"] not in active_output_ids:
+                log.warning(
+                    "[%s] מסמך ה-Google Doc הקודם ל-NotebookLM נמחק או באשפה — ייווצר מסמך חדש.",
+                    folder_name,
+                )
+                folder_state["doc_id"] = None
+
+            if folder_state.get("maxstudy_pdf_id") and folder_state["maxstudy_pdf_id"] not in seen_ids:
+                log.warning(
+                    "[%s] קובץ ה-PDF הקודם ל-MaxStudy נמחק או באשפה — ייווצר קובץ חדש.",
+                    folder_name,
+                )
+                folder_state["maxstudy_pdf_id"] = None
 
             current_ids = {f["id"] for f in current_files}
             cached_files = folder_state["files"]
 
             folder_changed = folder_state.get("output_schema_version") != OUTPUT_SCHEMA_VERSION
+
+            if force_mode == "full":
+                log.info("[%s] אכיפת סנכרון מלא מחדש (כולל פענוח ו-OCR מחדש לכל קובצי השיעור).", folder_name)
+                folder_changed = True
+            elif force_mode == "rebuild":
+                log.info("[%s] אכיפת בנייה מחדש של קובצי הפלט (Google Doc ו-PDF) מתוך המטמון.", folder_name)
+                folder_changed = True
 
             # הסרת קבצים שנמחקו או הוחרגו (כולל סיכומי MaxStudy)
             for old_id in list(cached_files.keys()):
@@ -2342,7 +2422,7 @@ def run_sync():
                     del cached_files[old_id]
                     folder_changed = True
 
-            # עיבוד קבצים חדשים, שהשתנו, או שנוצרו בגרסת עיבוד ישנה
+            # עיבוד קבצים חדשים, שהשתנו, שנוצרו בגרסת עיבוד ישנה, או במצב אכיפה מלאה (full)
             num_files = max(1, len(current_files))
             for f_idx, f in enumerate(current_files):
                 fid = f["id"]
@@ -2350,11 +2430,14 @@ def run_sync():
                 prev = cached_files.get(fid)
                 category = classify_file(f["display_path"], f["mimeType"])
                 from_maxstudy = is_maxstudy_source(f["display_path"])
+                cache_id = prev.get("cache_file_id") if prev else None
+                cache_active = bool(cache_id and cache_id in active_state_ids)
 
                 if (
-                    prev
+                    force_mode != "full"
+                    and prev
                     and prev.get("signature") == sig
-                    and prev.get("cache_file_id")
+                    and cache_active
                     and prev.get("category") == category
                     and prev.get("is_maxstudy") == from_maxstudy
                     and prev.get("extraction_version") == EXTRACTION_VERSION
@@ -2419,8 +2502,9 @@ def run_sync():
                     state_folder_id,
                     f"{fid}.md",
                     extracted,
-                    prev.get("cache_file_id") if prev else None,
+                    cache_id if cache_active else None,
                 )
+                active_state_ids.add(cache_file_id)
                 entry_data = {
                     "file_id": fid,
                     "mime_type": f["mimeType"],
@@ -2506,6 +2590,7 @@ def run_sync():
                     folder_state.get("doc_id"),
                 )
                 folder_state["doc_id"] = doc_id
+                active_output_ids.add(doc_id)
 
             # 2. בניית/עדכון ה-PDF עבור MaxStudy (ללא קובצי MaxStudy + מיזוג המצגת המקורית)
             if needs_maxstudy:
@@ -2566,10 +2651,26 @@ def run_sync():
             chosen_name = lecture_folders[0]["name"]
             if updated_lectures == 0:
                 summary_msg = f"השיעור '{chosen_name}' כבר מעודכן — לא נמצאו שינויים."
+            elif force_mode == "rebuild":
+                summary_msg = f"הפלטים עבור '{chosen_name}' נבנו מחדש בהצלחה."
+            elif force_mode == "full":
+                summary_msg = f"השיעור '{chosen_name}' סונכרן מחדש במלואו בהצלחה."
             else:
                 summary_msg = f"השיעור '{chosen_name}' עודכן בהצלחה."
         elif updated_lectures == 0:
             summary_msg = "הכל כבר מעודכן — לא נמצאו קבצים חדשים או שינויים."
+        elif force_mode == "rebuild":
+            summary_msg = (
+                "הפלטים נבנו מחדש בהצלחה עבור הרצאה אחת."
+                if updated_lectures == 1
+                else f"הפלטים נבנו מחדש בהצלחה עבור {updated_lectures} הרצאות."
+            )
+        elif force_mode == "full":
+            summary_msg = (
+                "הסנכרון המלא מחדש הסתיים בהצלחה — הרצאה אחת."
+                if updated_lectures == 1
+                else f"הסנכרון המלא מחדש הסתיים בהצלחה — {updated_lectures} הרצאות."
+            )
         elif updated_lectures == 1:
             summary_msg = "הסנכרון הסתיים בהצלחה — עודכנה הרצאה אחת."
         else:
@@ -2585,6 +2686,7 @@ def run_sync():
         reporter.update(
             state="success",
             scan_only=False,
+            force_mode=force_mode,
             stage="הסנכרון הסתיים בהצלחה",
             current_lecture="",
             current_file="",

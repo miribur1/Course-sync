@@ -18,6 +18,15 @@ on:
         required: false
         type: boolean
         default: false
+      force_mode:
+        description: "אכיפת הרצה מחדש על השיעורים שנבחרו (none = רגיל, rebuild = בניית פלטים מהמטמון, full = סנכרון מלא כולל OCR)"
+        required: false
+        type: choice
+        default: "none"
+        options:
+          - "none"
+          - "rebuild"
+          - "full"
   # schedule:
   #   - cron: "0 2 * * *"
 
@@ -55,6 +64,7 @@ jobs:
           DRIVE_ROOT_FOLDER_ID: ${{ inputs.drive_root_folder_id || secrets.DRIVE_ROOT_FOLDER_ID }}
           TARGET_LECTURE: ${{ inputs.target_lecture }}
           SCAN_ONLY: ${{ inputs.scan_only }}
+          FORCE_MODE: ${{ inputs.force_mode }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GOOGLE_TOKEN_JSON: ${{ secrets.GOOGLE_TOKEN_JSON }}
           STATUS_GIST_ID: ${{ secrets.STATUS_GIST_ID }}
