@@ -629,6 +629,72 @@
       border: 1px solid #F3D5D5;
     }
 
+    .status-container.is-cancelled {
+      background: #FFFDF8;
+      border: 1px solid #F0DFC2;
+    }
+
+    .live-dot.is-cancelling {
+      background: #E08E2B;
+      box-shadow: 0 0 0 0 rgba(224, 142, 43, 0.55);
+      animation: pulseAmber 1.4s infinite;
+    }
+
+    @keyframes pulseAmber {
+      0% { box-shadow: 0 0 0 0 rgba(224, 142, 43, 0.55); }
+      70% { box-shadow: 0 0 0 8px rgba(224, 142, 43, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(224, 142, 43, 0); }
+    }
+
+    .stop-sync-btn {
+      width: 100%;
+      margin-top: clamp(11px, 1.8dvh, 15px);
+      padding: clamp(8px, 1.3dvh, 10px) 14px;
+      border-radius: var(--radius-sm);
+      border: 1.5px solid #E5A9A9;
+      background: #FFFFFF;
+      color: var(--error);
+      font-family: inherit;
+      font-size: clamp(13.5px, 1.85dvh, 14.5px);
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      transition: background 0.15s, border-color 0.15s, transform 0.1s, opacity 0.15s;
+    }
+
+    .stop-sync-btn:hover:not(:disabled) {
+      background: var(--error-soft);
+      border-color: var(--error);
+    }
+
+    .stop-sync-btn:active:not(:disabled) {
+      transform: scale(0.99);
+    }
+
+    .stop-sync-btn:disabled {
+      opacity: 0.58;
+      cursor: default;
+    }
+
+    .state-headline.is-cancelled {
+      color: #9A5B0A;
+    }
+
+    .cancelled-box {
+      width: 100%;
+      text-align: right;
+      background: #FFF7E8;
+      border: 1px solid #F2D7A8;
+      border-radius: var(--radius-sm);
+      padding: clamp(9px, 1.4dvh, 12px) 13px;
+      font-size: clamp(13px, 1.75dvh, 14px);
+      line-height: 1.45;
+      color: #6B4408;
+    }
+
     .status-header-row {
       display: flex;
       align-items: center;
@@ -1545,6 +1611,31 @@
     </div>
   </div>
 
+  <!-- CANCEL RUN MODAL -->
+  <div id="cancelRunModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="cancelRunModalTitle">
+    <div class="modal">
+      <h2 id="cancelRunModalTitle">עצירת הסנכרון</h2>
+
+      <div class="force-warning-box">
+        <div class="force-warning-title">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"></circle>
+            <rect x="9" y="9" width="6" height="6" rx="1"></rect>
+          </svg>
+          <span>לעצור את הסנכרון הפעיל באמצע?</span>
+        </div>
+        <div class="force-warning-sub">
+          כל קובץ שכבר סיים עיבוד נשמר במטמון ולא יאבד — בהפעלה הבאה הסנכרון ימשיך מאותה נקודה.
+        </div>
+      </div>
+
+      <div class="modal-actions">
+        <button id="confirmCancelRunBtn" class="danger-btn" type="button">עצרי סנכרון</button>
+        <button id="dismissCancelRunBtn" class="outline-btn" type="button">המשיכי לרוץ</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <script>
@@ -1561,6 +1652,8 @@
     let dispatchMode = 'sync'; // 'sync' | 'scan'
     let dispatchForceMode = 'none'; // 'none' | 'rebuild' | 'full'
     let dispatchStartedAt = null;
+    let isCancelling = false;
+    let cancelStartedAt = null;
     let preDispatchUpdatedAt = null;
     let triggeredInSession = false;
     let lastAutoOpenedUpdatedAt = null;
@@ -1613,6 +1706,9 @@
     const forceFinalNote = document.getElementById('forceFinalNote');
     const confirmForceResyncBtn = document.getElementById('confirmForceResyncBtn');
     const cancelForceResyncBtn = document.getElementById('cancelForceResyncBtn');
+    const cancelRunModal = document.getElementById('cancelRunModal');
+    const confirmCancelRunBtn = document.getElementById('confirmCancelRunBtn');
+    const dismissCancelRunBtn = document.getElementById('dismissCancelRunBtn');
     const toastEl = document.getElementById('toast');
 
     function loadSettings() {
@@ -1943,7 +2039,9 @@
           : (statusData?.force_mode || 'none');
 
         let runningTitle;
-        if (isScan) {
+        if (isCancelling) {
+          runningTitle = 'עוצרת סנכרון...';
+        } else if (isScan) {
           runningTitle = isDispatching ? 'מפעילה רענון רשימה...' : 'סורקת שיעורים בדרייב...';
         } else if (activeForceMode === 'rebuild') {
           runningTitle = isDispatching ? 'מפעילה בנייה מחדש...' : 'בונה פלטים מחדש...';
@@ -1955,13 +2053,18 @@
 
         statusCard.appendChild(el('div', { className: 'status-header-row' }, [
           el('div', { className: 'status-live-title' }, [
-            el('span', { className: 'live-dot' }),
+            el('span', { className: isCancelling ? 'live-dot is-cancelling' : 'live-dot' }),
             el('span', { text: runningTitle })
           ]),
           el('span', { id: 'liveTimer', className: 'timer-badge', text: formatElapsed(startRef) })
         ]));
 
-        if (isDispatching) {
+        if (isCancelling) {
+          statusCard.appendChild(el('div', {
+            className: 'status-detail-muted',
+            text: 'עוצרת את הריצה ב-GitHub Actions ומשחררת את הסטטוס (כ-10–20 שניות)...'
+          }));
+        } else if (isDispatching) {
           statusCard.appendChild(el('div', {
             className: 'status-detail-muted',
             text: 'ממתינה לשרת GitHub Actions להתחיל (כ-15–30 שניות)...'
@@ -1999,6 +2102,25 @@
             el('span', { text: updatedText })
           ]));
         }
+
+        const stopSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        stopSvg.setAttribute('width', '15');
+        stopSvg.setAttribute('height', '15');
+        stopSvg.setAttribute('viewBox', '0 0 24 24');
+        stopSvg.setAttribute('fill', 'currentColor');
+        stopSvg.setAttribute('aria-hidden', 'true');
+        stopSvg.innerHTML = '<rect x="5" y="5" width="14" height="14" rx="2.5"></rect>';
+
+        const stopBtn = el('button', {
+          className: 'stop-sync-btn',
+          type: 'button',
+          onClick: openCancelRunModal
+        }, [
+          stopSvg,
+          el('span', { text: isCancelling ? 'עוצרת סנכרון...' : 'עצירת סנכרון' })
+        ]);
+        stopBtn.disabled = isCancelling;
+        statusCard.appendChild(stopBtn);
         return;
       }
 
@@ -2056,29 +2178,40 @@
         return;
       }
 
-      // 4. Error state
+      // 4. Error or Cancelled state
       if (statusData?.state === 'error') {
-        statusCard.className = 'status-container is-error';
+        const isCancelledState = (statusData.stage || '').includes('בוטל');
+        statusCard.className = isCancelledState
+          ? 'status-container is-cancelled'
+          : 'status-container is-error';
+
         const errSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
         errSvg.setAttribute('width', '21');
         errSvg.setAttribute('height', '21');
         errSvg.setAttribute('viewBox', '0 0 24 24');
         errSvg.setAttribute('fill', 'none');
-        errSvg.setAttribute('stroke', '#D64B4B');
+        errSvg.setAttribute('stroke', isCancelledState ? '#9A5B0A' : '#D64B4B');
         errSvg.setAttribute('stroke-width', '2.1');
         errSvg.setAttribute('stroke-linecap', 'round');
         errSvg.setAttribute('stroke-linejoin', 'round');
-        errSvg.innerHTML = '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>';
+        errSvg.innerHTML = isCancelledState
+          ? '<circle cx="12" cy="12" r="10"></circle><rect x="9" y="9" width="6" height="6" rx="1"></rect>'
+          : '<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line>';
 
         const completed = Number(statusData.completed_lectures) || 0;
         const total = Number(statusData.total_lectures) || 0;
 
         const children = [
-          el('div', { className: 'state-headline is-error' }, [
+          el('div', { className: isCancelledState ? 'state-headline is-cancelled' : 'state-headline is-error' }, [
             errSvg,
             el('span', { text: statusData.stage || 'שגיאה בסנכרון' })
           ]),
-          el('div', { className: 'error-box', text: formatFriendlyError(statusData.message) })
+          el('div', {
+            className: isCancelledState ? 'cancelled-box' : 'error-box',
+            text: isCancelledState
+              ? (statusData.message || 'הסנכרון נעצר. קבצים שכבר עובדו נשמרו במטמון.')
+              : formatFriendlyError(statusData.message)
+          })
         ];
 
         if (statusData.current_lecture) {
@@ -2089,7 +2222,7 @@
           }));
         }
 
-        if (statusData.message) {
+        if (statusData.message && !isCancelledState) {
           children.push(el('details', { className: 'tech-details' }, [
             el('summary', { text: 'פרטים טכניים' }),
             el('pre', { text: statusData.message })
@@ -2159,6 +2292,19 @@
           }
         }
 
+        if (isCancelling) {
+          if (parsed.state !== 'running') {
+            isCancelling = false;
+            isDispatching = false;
+            cancelStartedAt = null;
+            showToast('הסנכרון נעצר');
+          } else if (cancelStartedAt && Date.now() - cancelStartedAt > 45000) {
+            isCancelling = false;
+            cancelStartedAt = null;
+            showToast('העצירה מתעכבת — אפשר ללחוץ שוב על "עצירת סנכרון" לשחרור');
+          }
+        }
+
         statusData = parsed;
 
         if (parsed.root_folder_id) {
@@ -2199,7 +2345,7 @@
       const activeRun = isDispatching || statusData?.state === 'running';
       if (activeRun) {
         clockTimer = setInterval(updateLiveClock, 1000);
-        pollTimer = setTimeout(fetchStatus, 5000);
+        pollTimer = setTimeout(fetchStatus, isCancelling ? 3000 : 5000);
       } else if (settings.gistId && !document.hidden) {
         pollTimer = setTimeout(fetchStatus, 60000);
       }
@@ -2217,6 +2363,8 @@
       const effectiveForceMode = scanOnly ? 'none' : forceMode;
 
       popupBlocked = false;
+      isCancelling = false;
+      cancelStartedAt = null;
       preDispatchUpdatedAt = statusData?.updated_at || null;
       isDispatching = true;
       dispatchMode = scanOnly ? 'scan' : 'sync';
@@ -2268,6 +2416,174 @@
         triggeredInSession = false;
         renderAll();
         showToast('לא ניתן להפעיל את הפעולה — בדקי את ה-Token והריפוזיטורי');
+        console.error(err);
+      }
+    }
+
+    function openCancelRunModal() {
+      if (isCancelling) return;
+      cancelRunModal.classList.add('open');
+    }
+
+    function closeCancelRunModal() {
+      cancelRunModal.classList.remove('open');
+    }
+
+    async function fetchActiveWorkflowRunIds() {
+      const res = await fetch(
+        `https://api.github.com/repos/${settings.repo}/actions/workflows/${WORKFLOW_FILE}/runs?per_page=10&t=${Date.now()}`,
+        {
+          headers: {
+            'Authorization': `Bearer ${settings.token}`,
+            'Accept': 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28'
+          },
+          cache: 'no-store'
+        }
+      );
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = await res.json();
+      const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+      const activeStatuses = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested']);
+      return runs
+        .filter(r => activeStatuses.has(String(r.status || '').toLowerCase()))
+        .map(r => String(r.id));
+    }
+
+    async function tryResetStaleGistDirectly() {
+      if (!settings.gistId || !settings.token) return false;
+      try {
+        const headers = {
+          'Authorization': `Bearer ${settings.token}`,
+          'Accept': 'application/vnd.github+json',
+          'Content-Type': 'application/json'
+        };
+        const getRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(settings.gistId)}?t=${Date.now()}`, {
+          headers,
+          cache: 'no-store'
+        });
+        if (!getRes.ok) return false;
+        const gist = await getRes.json();
+        const raw = gist?.files?.['status.json']?.content || '{}';
+        let data = {};
+        try { data = JSON.parse(raw); } catch (e) {}
+
+        const now = new Date();
+        const hh = String(now.getHours()).padStart(2, '0');
+        const mm = String(now.getMinutes()).padStart(2, '0');
+        data.state = 'error';
+        data.stage = 'הסנכרון בוטל';
+        data.message = 'הריצה בוטלה ולא נמצאה ריצה פעילה ב-GitHub Actions. קבצים שכבר עובדו נשמרו במטמון.';
+        data.updated_at = now.toISOString();
+        data.updated_time_display = `${hh}:${mm}`;
+
+        const patchRes = await fetch(`https://api.github.com/gists/${encodeURIComponent(settings.gistId)}`, {
+          method: 'PATCH',
+          headers,
+          body: JSON.stringify({
+            files: {
+              'status.json': {
+                content: JSON.stringify(data, null, 2)
+              }
+            }
+          })
+        });
+        return patchRes.ok;
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function cancelActiveSync() {
+      if (!settings.token || !settings.repo) {
+        showScreen('settings');
+        showToast('יש להגדיר Token וריפוזיטורי');
+        return;
+      }
+
+      const wasDispatching = isDispatching;
+      isCancelling = true;
+      cancelStartedAt = Date.now();
+      triggeredInSession = false;
+      renderAll();
+      schedulePolling();
+
+      try {
+        let runIds = await fetchActiveWorkflowRunIds();
+
+        // אם הסנכרון הופעל ממש הרגע, ייתכן ש-GitHub עדיין יוצר את ה-Run — ממתינים רגע ובודקים שוב
+        if (runIds.length === 0 && wasDispatching) {
+          await new Promise(resolve => setTimeout(resolve, 2500));
+          runIds = await fetchActiveWorkflowRunIds();
+        }
+
+        // גיבוי: שימוש ב-github_run_id שנשמר ב-Gist אם קיים
+        const gistRunId = statusData?.github_run_id ? String(statusData.github_run_id).trim() : '';
+        if (runIds.length === 0 && gistRunId && statusData?.state === 'running') {
+          runIds = [gistRunId];
+        }
+
+        let cancelledCount = 0;
+        for (const runId of runIds) {
+          const cancelRes = await fetch(
+            `https://api.github.com/repos/${settings.repo}/actions/runs/${encodeURIComponent(runId)}/cancel`,
+            {
+              method: 'POST',
+              headers: {
+                'Authorization': `Bearer ${settings.token}`,
+                'Accept': 'application/vnd.github+json',
+                'X-GitHub-Api-Version': '2022-11-28'
+              }
+            }
+          );
+          if (cancelRes.ok || cancelRes.status === 202) {
+            cancelledCount += 1;
+          }
+        }
+
+        if (cancelledCount > 0) {
+          if (statusData?.state !== 'running') {
+            isDispatching = false;
+            isCancelling = false;
+            cancelStartedAt = null;
+            renderAll();
+            showToast('הסנכרון בוטל לפני שהתחיל');
+          } else {
+            showToast('בקשת העצירה נשלחה — עוצרת את הריצה...');
+            schedulePolling();
+          }
+          return;
+        }
+
+        // לא נמצאה ריצה פעילה ב-GitHub Actions (למשל סטטוס תקוע ב-Gist)
+        if (statusData?.state === 'running') {
+          const resetOk = await tryResetStaleGistDirectly();
+          if (resetOk) {
+            isDispatching = false;
+            isCancelling = false;
+            cancelStartedAt = null;
+            await fetchStatus();
+            showToast('לא נמצאה ריצה פעילה — הסטטוס שוחרר');
+          } else {
+            isCancelling = false;
+            cancelStartedAt = null;
+            showToast('לא נמצאה ריצה פעילה — מרעננת רשימה לשחרור האפליקציה...');
+            await triggerSync({ scanOnly: true });
+          }
+        } else {
+          isDispatching = false;
+          isCancelling = false;
+          cancelStartedAt = null;
+          renderAll();
+          showToast('הסנכרון בוטל');
+        }
+      } catch (err) {
+        isCancelling = false;
+        cancelStartedAt = null;
+        renderAll();
+        showToast('לא ניתן היה לעצור את הריצה — בדקי את הרשאות ה-Token');
         console.error(err);
       }
     }
@@ -2436,8 +2752,17 @@
       closeForceResyncModal();
       triggerSync({ scanOnly: false, forceMode: chosenMode });
     });
+    dismissCancelRunBtn.addEventListener('click', closeCancelRunModal);
+    cancelRunModal.addEventListener('click', (e) => {
+      if (e.target === cancelRunModal) closeCancelRunModal();
+    });
+    confirmCancelRunBtn.addEventListener('click', () => {
+      closeCancelRunModal();
+      cancelActiveSync();
+    });
     document.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
+        if (cancelRunModal.classList.contains('open')) closeCancelRunModal();
         if (forceResyncModal.classList.contains('open')) closeForceResyncModal();
         if (folderModal.classList.contains('open')) closeFolderModal();
       }

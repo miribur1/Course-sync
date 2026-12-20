@@ -170,6 +170,7 @@ class StatusReporter:
             "scan_only": False,
             "target_lecture": "",
             "force_mode": "none",
+            "github_run_id": os.getenv("GITHUB_RUN_ID", "").strip(),
             "available_lectures": [],
             "fallback_used": False,
             "fallback_files": [],
